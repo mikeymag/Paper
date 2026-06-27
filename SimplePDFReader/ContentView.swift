@@ -77,7 +77,7 @@ struct ContentView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .bottomTrailing) {
-                        pageHoverArea
+                        rightCornerControlsArea
                     }
                     .overlay(alignment: .bottomLeading) {
                         memoryHoverArea
@@ -99,7 +99,7 @@ struct ContentView: View {
         .frame(minWidth: 800, minHeight: 600)
     }
 
-    private var pageHoverArea: some View {
+    private var rightCornerControlsArea: some View {
         ZStack(alignment: .bottomTrailing) {
             Rectangle()
                 .fill(Color.clear)
@@ -109,9 +109,13 @@ struct ContentView: View {
                 pageIndicatorView
                     .padding(.trailing, 18)
                     .padding(.bottom, 18)
+
+                bottomJumpView
+                    .padding(.trailing, 28)
+                    .padding(.bottom, 64)
             }
         }
-        .frame(width: 270, height: 120)
+        .frame(width: 190, height: 140)
         .onHover { hovering in
             isPageIndicatorHovered = hovering
         }
@@ -179,6 +183,19 @@ struct ContentView: View {
             RoundedRectangle(cornerRadius: 8)
                 .fill(Color.gray.opacity(0.22))
         )
+    }
+
+    private var bottomJumpView: some View {
+        Button {
+            jumpToBottomPage()
+        } label: {
+            Image(systemName: "arrow.down.to.line")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(Color.gray.opacity(0.62))
+                .frame(width: 29, height: 29)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var memoryIndicatorView: some View {
@@ -272,6 +289,14 @@ struct ContentView: View {
         isEditingPageNumber = false
         pageInputText = ""
         isPageInputFocused = false
+    }
+
+    private func jumpToBottomPage() {
+        guard totalPageCount > 0 else {
+            return
+        }
+
+        sendPageCommand(.goToPage, pageNumber: totalPageCount)
     }
 
     private func jumpToRememberedPage() {
