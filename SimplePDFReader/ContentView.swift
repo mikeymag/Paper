@@ -10,7 +10,12 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @State private var pdfDocument: PDFDocument?
     @State private var zoomCommand = ZoomCommand(action: .none, id: 0)
-    @State private var pageCommand = PageCommand(action: .none, pageNumber: 0, id: 0)
+    @State private var pageCommand = PageCommand(
+        action: .none,
+        pageNumber: 0,
+        recordsHistory: true,
+        id: 0
+    )
 
     @State private var currentPageNumber: Int = 0
     @State private var totalPageCount: Int = 0
@@ -18,6 +23,9 @@ struct ContentView: View {
     @State private var isPageIndicatorHovered: Bool = false
     @State private var isEditingPageNumber: Bool = false
     @State private var pageInputText: String = ""
+
+    @State private var pageHistory: [Int] = []
+    @State private var isMemoryIndicatorHovered: Bool = false
 
     @FocusState private var isPageInputFocused: Bool
 
@@ -61,26 +69,19 @@ struct ContentView: View {
                         pageCommand: $pageCommand,
                         currentPageNumber: $currentPageNumber,
                         totalPageCount: $totalPageCount
-                    )
+                    ) { previousPageNumber, currentPageNumber in
+                        rememberPageChange(
+                            from: previousPageNumber,
+                            to: currentPageNumber
+                        )
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    // 右下角页码悬浮区域
-                    ZStack(alignment: .bottomTrailing) {
-                        Rectangle()
-                            .fill(Color.clear)
-                            .contentShape(Rectangle())
-
-                        if isPageIndicatorHovered || isEditingPageNumber {
-                            pageIndicatorView
-                                .padding(.trailing, 18)
-                                .padding(.bottom, 18)
-                        }
+                    .overlay(alignment: .bottomTrailing) {
+                        pageHoverArea
                     }
-                    .frame(width: 270, height: 120)
-                    .onHover { hovering in
-                        isPageIndicatorHovered = hovering
+                    .overlay(alignment: .bottomLeading) {
+                        memoryHoverArea
                     }
-                    .zIndex(10)
                 }
             } else {
                 VStack {
@@ -96,6 +97,44 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 800, minHeight: 600)
+    }
+
+    private var pageHoverArea: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Rectangle()
+                .fill(Color.clear)
+                .contentShape(Rectangle())
+
+            if isPageIndicatorHovered || isEditingPageNumber {
+                pageIndicatorView
+                    .padding(.trailing, 18)
+                    .padding(.bottom, 18)
+            }
+        }
+        .frame(width: 270, height: 120)
+        .onHover { hovering in
+            isPageIndicatorHovered = hovering
+        }
+        .zIndex(10)
+    }
+
+    private var memoryHoverArea: some View {
+        ZStack(alignment: .bottomLeading) {
+            Rectangle()
+                .fill(Color.clear)
+                .contentShape(Rectangle())
+
+            if isMemoryIndicatorHovered, pageHistory.last != nil {
+                memoryIndicatorView
+                    .padding(.leading, 18)
+                    .padding(.bottom, 18)
+            }
+        }
+        .frame(width: 270, height: 120)
+        .onHover { hovering in
+            isMemoryIndicatorHovered = hovering
+        }
+        .zIndex(10)
     }
 
     private var pageIndicatorView: some View {
@@ -142,6 +181,24 @@ struct ContentView: View {
         )
     }
 
+    private var memoryIndicatorView: some View {
+        Button {
+            jumpToRememberedPage()
+        } label: {
+            Text("\(pageHistory.last ?? 0)")
+                .font(.system(size: 14, weight: .medium, design: .default))
+                .foregroundColor(.primary)
+                .frame(minWidth: 42)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.gray.opacity(0.22))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
     private func openPDF() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.pdf]
@@ -158,6 +215,8 @@ struct ContentView: View {
                     self.isPageIndicatorHovered = false
                     self.isEditingPageNumber = false
                     self.pageInputText = ""
+                    self.pageHistory = []
+                    self.isMemoryIndicatorHovered = false
                     sendZoomCommand(.fitWidth)
                 }
             }
@@ -171,10 +230,15 @@ struct ContentView: View {
         )
     }
 
-    private func sendPageCommand(_ action: PageAction, pageNumber: Int) {
+    private func sendPageCommand(
+        _ action: PageAction,
+        pageNumber: Int,
+        recordsHistory: Bool = true
+    ) {
         pageCommand = PageCommand(
             action: action,
             pageNumber: pageNumber,
+            recordsHistory: recordsHistory,
             id: pageCommand.id + 1
         )
     }
@@ -208,6 +272,30 @@ struct ContentView: View {
         isEditingPageNumber = false
         pageInputText = ""
         isPageInputFocused = false
+    }
+
+    private func jumpToRememberedPage() {
+        guard let targetPage = pageHistory.popLast(),
+              targetPage >= 1,
+              targetPage <= totalPageCount else {
+            return
+        }
+
+        sendPageCommand(
+            .goToPage,
+            pageNumber: targetPage,
+            recordsHistory: false
+        )
+    }
+
+    private func rememberPageChange(from previousPageNumber: Int, to currentPageNumber: Int) {
+        guard previousPageNumber != currentPageNumber,
+              previousPageNumber >= 1,
+              previousPageNumber <= totalPageCount else {
+            return
+        }
+
+        pageHistory.append(previousPageNumber)
     }
 }
 

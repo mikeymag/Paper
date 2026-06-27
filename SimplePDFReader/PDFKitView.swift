@@ -15,14 +15,21 @@ struct PDFKitView: NSViewRepresentable {
     @Binding var currentPageNumber: Int
     @Binding var totalPageCount: Int
 
+    let onPageChanged: (Int, Int) -> Void
+
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
     func makeNSView(context: Context) -> PDFView {
-        let pdfView = PDFView()
+        let pdfView = TrackingPDFView()
 
         pdfView.document = document
+        pdfView.onNavigationJump = { previousPageNumber, currentPageNumber in
+            DispatchQueue.main.async {
+                context.coordinator.parent?.onPageChanged(previousPageNumber, currentPageNumber)
+            }
+        }
 
         // 页面显示方式：连续纵向滚动
         pdfView.displayMode = .singlePageContinuous
@@ -110,6 +117,10 @@ struct PDFKitView: NSViewRepresentable {
                 return
             }
 
+            if let trackingPDFView = pdfView as? TrackingPDFView {
+                trackingPDFView.suppressesNextNavigationHistory = !pageCommand.recordsHistory
+            }
+
             pdfView.go(to: targetPage)
             updatePageInfo(from: pdfView, context: context)
         }
@@ -183,6 +194,65 @@ struct PDFKitView: NSViewRepresentable {
     }
 }
 
+final class TrackingPDFView: PDFView {
+    var onNavigationJump: ((Int, Int) -> Void)?
+    var suppressesNextNavigationHistory: Bool = false
+
+    private var isTrackingNavigation: Bool = false
+
+    override func go(to page: PDFPage) {
+        performTrackedNavigation(to: page) {
+            super.go(to: page)
+        }
+    }
+
+    override func go(to destination: PDFDestination) {
+        performTrackedNavigation(to: destination.page) {
+            super.go(to: destination)
+        }
+    }
+
+    private func performTrackedNavigation(to targetPage: PDFPage?, action: () -> Void) {
+        guard !isTrackingNavigation else {
+            action()
+            return
+        }
+
+        let previousPageNumber = currentPageNumber
+        let targetPageNumber = pageNumber(for: targetPage)
+
+        isTrackingNavigation = true
+        action()
+        isTrackingNavigation = false
+
+        defer {
+            suppressesNextNavigationHistory = false
+        }
+
+        guard !suppressesNextNavigationHistory,
+              let previousPageNumber = previousPageNumber,
+              let targetPageNumber = targetPageNumber,
+              previousPageNumber != targetPageNumber else {
+            return
+        }
+
+        onNavigationJump?(previousPageNumber, targetPageNumber)
+    }
+
+    private var currentPageNumber: Int? {
+        pageNumber(for: currentPage)
+    }
+
+    private func pageNumber(for page: PDFPage?) -> Int? {
+        guard let document = document,
+              let page = page else {
+            return nil
+        }
+
+        return document.index(for: page) + 1
+    }
+}
+
 struct ZoomCommand {
     let action: ZoomAction
     let id: Int
@@ -198,6 +268,7 @@ enum ZoomAction {
 struct PageCommand {
     let action: PageAction
     let pageNumber: Int
+    let recordsHistory: Bool
     let id: Int
 }
 
