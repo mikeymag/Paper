@@ -2,20 +2,212 @@
 //  ContentView.swift
 //  SimplePDFReader
 //
-//  Created by mike on 2026/6/27.
-//
 
 import SwiftUI
+import PDFKit
+import UniformTypeIdentifiers
 
 struct ContentView: View {
+    @State private var pdfDocument: PDFDocument?
+    @State private var zoomCommand = ZoomCommand(action: .none, id: 0)
+    @State private var pageCommand = PageCommand(action: .none, pageNumber: 0, id: 0)
+
+    @State private var currentPageNumber: Int = 0
+    @State private var totalPageCount: Int = 0
+
+    @State private var isPageIndicatorHovered: Bool = false
+    @State private var isEditingPageNumber: Bool = false
+    @State private var pageInputText: String = ""
+
+    @FocusState private var isPageInputFocused: Bool
+
     var body: some View {
-        VStack {
-            Image(systemName: "globe")
-                .imageScale(.large)
-                .foregroundStyle(.tint)
-            Text("Hello, world!")
+        VStack(spacing: 0) {
+
+            // 顶部工具栏
+            HStack {
+                Button("打开 PDF") {
+                    openPDF()
+                }
+
+                Divider()
+                    .frame(height: 24)
+
+                Button("−") {
+                    sendZoomCommand(.zoomOut)
+                }
+                .font(.title2)
+
+                Button("+") {
+                    sendZoomCommand(.zoomIn)
+                }
+                .font(.title2)
+
+                Button("适应宽度") {
+                    sendZoomCommand(.fitWidth)
+                }
+
+                Spacer()
+            }
+            .padding(8)
+            .background(Color.gray.opacity(0.12))
+
+            // PDF 显示区域
+            if let document = pdfDocument {
+                ZStack(alignment: .bottomTrailing) {
+                    PDFKitView(
+                        document: document,
+                        zoomCommand: $zoomCommand,
+                        pageCommand: $pageCommand,
+                        currentPageNumber: $currentPageNumber,
+                        totalPageCount: $totalPageCount
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    // 右下角页码悬浮区域
+                    ZStack(alignment: .bottomTrailing) {
+                        Rectangle()
+                            .fill(Color.clear)
+                            .contentShape(Rectangle())
+
+                        if isPageIndicatorHovered || isEditingPageNumber {
+                            pageIndicatorView
+                                .padding(.trailing, 18)
+                                .padding(.bottom, 18)
+                        }
+                    }
+                    .frame(width: 270, height: 120)
+                    .onHover { hovering in
+                        isPageIndicatorHovered = hovering
+                    }
+                    .zIndex(10)
+                }
+            } else {
+                VStack {
+                    Text("请选择一个 PDF 文件")
+                        .font(.title2)
+                        .foregroundColor(.secondary)
+
+                    Text("点击左上角的“打开 PDF”开始阅读")
+                        .foregroundColor(.secondary)
+                        .padding(.top, 4)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
-        .padding()
+        .frame(minWidth: 800, minHeight: 600)
+    }
+
+    private var pageIndicatorView: some View {
+        HStack(spacing: 4) {
+            if isEditingPageNumber {
+                TextField("", text: $pageInputText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14, weight: .medium, design: .default))
+                    .frame(width: 42)
+                    .multilineTextAlignment(.center)
+                    .focused($isPageInputFocused)
+                    .onSubmit {
+                        confirmPageJump()
+                    }
+                    .onChange(of: isPageInputFocused) { _, focused in
+                        if !focused && isEditingPageNumber {
+                            cancelPageEditing()
+                        }
+                    }
+            } else {
+                Text("\(currentPageNumber)")
+                    .font(.system(size: 14, weight: .medium, design: .default))
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, 3)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        beginPageEditing()
+                    }
+            }
+
+            Text("/")
+                .font(.system(size: 14, weight: .medium, design: .default))
+                .foregroundColor(.primary)
+
+            Text("\(totalPageCount)")
+                .font(.system(size: 14, weight: .medium, design: .default))
+                .foregroundColor(.primary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.gray.opacity(0.22))
+        )
+    }
+
+    private func openPDF() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+
+        if panel.runModal() == .OK {
+            if let url = panel.url {
+                if let document = PDFDocument(url: url) {
+                    self.pdfDocument = document
+                    self.currentPageNumber = 1
+                    self.totalPageCount = document.pageCount
+                    self.isPageIndicatorHovered = false
+                    self.isEditingPageNumber = false
+                    self.pageInputText = ""
+                    sendZoomCommand(.fitWidth)
+                }
+            }
+        }
+    }
+
+    private func sendZoomCommand(_ action: ZoomAction) {
+        zoomCommand = ZoomCommand(
+            action: action,
+            id: zoomCommand.id + 1
+        )
+    }
+
+    private func sendPageCommand(_ action: PageAction, pageNumber: Int) {
+        pageCommand = PageCommand(
+            action: action,
+            pageNumber: pageNumber,
+            id: pageCommand.id + 1
+        )
+    }
+
+    private func beginPageEditing() {
+        pageInputText = ""
+        isEditingPageNumber = true
+
+        DispatchQueue.main.async {
+            isPageInputFocused = true
+        }
+    }
+
+    private func cancelPageEditing() {
+        isEditingPageNumber = false
+        pageInputText = ""
+    }
+
+    private func confirmPageJump() {
+        let trimmed = pageInputText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let targetPage = Int(trimmed),
+              targetPage >= 1,
+              targetPage <= totalPageCount else {
+            cancelPageEditing()
+            return
+        }
+
+        sendPageCommand(.goToPage, pageNumber: targetPage)
+
+        isEditingPageNumber = false
+        pageInputText = ""
+        isPageInputFocused = false
     }
 }
 
