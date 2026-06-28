@@ -15,6 +15,7 @@ private enum PendingPDFCloseAction {
 
 struct ContentView: View {
     private let readingPositionStore = ReadingPositionStore()
+    private let annotationSettingsStore = AnnotationSettingsStore()
 
     @State private var pdfDocument: PDFDocument?
     @State private var currentPDFURL: URL?
@@ -34,12 +35,23 @@ struct ContentView: View {
     @State private var selectedAnnotationTool: AnnotationTool = .browse
     @State private var penStyle: AnnotationStyle = .defaultPen
     @State private var penColorSlots: [NSColor] = AnnotationStyle.defaultPenColorSlots
+    @State private var penLineWidths: [CGFloat] = AnnotationStyle.defaultPenLineWidths
     @State private var selectedPenColorIndex: Int = 0
-    @State private var selectedPenLineWidthIndex: Int = 1
+    @State private var selectedPenLineWidthIndex: Int = 0
+    @State private var suppressNextPenDrawingClick: Bool = false
     @State private var hasUnsavedPDFChanges: Bool = false
     @State private var isShowingSaveConfirmation: Bool = false
     @State private var pendingCloseAction: PendingPDFCloseAction?
     @State private var isTerminatingAfterConfirmation: Bool = false
+
+    init() {
+        let annotationSettings = AnnotationSettingsStore().load()
+        _penStyle = State(initialValue: annotationSettings.penStyle)
+        _penColorSlots = State(initialValue: annotationSettings.penColorSlots)
+        _penLineWidths = State(initialValue: annotationSettings.penLineWidths)
+        _selectedPenColorIndex = State(initialValue: annotationSettings.clampedSelectedPenColorIndex)
+        _selectedPenLineWidthIndex = State(initialValue: annotationSettings.clampedSelectedPenLineWidthIndex)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -55,8 +67,13 @@ struct ContentView: View {
                 selectedAnnotationTool: selectedAnnotationTool,
                 penStyle: $penStyle,
                 penColorSlots: $penColorSlots,
+                penLineWidths: $penLineWidths,
                 selectedPenColorIndex: $selectedPenColorIndex,
-                selectedPenLineWidthIndex: $selectedPenLineWidthIndex
+                selectedPenLineWidthIndex: $selectedPenLineWidthIndex,
+                onSettingsChanged: saveAnnotationSettings,
+                suppressNextPDFClick: {
+                    suppressNextPenDrawingClick = true
+                }
             )
 
             // PDF 显示区域
@@ -68,6 +85,7 @@ struct ContentView: View {
                         pageCommand: $pageCommand,
                         currentPageNumber: $currentPageNumber,
                         totalPageCount: $totalPageCount,
+                        suppressNextPenDrawingClick: $suppressNextPenDrawingClick,
                         selectedAnnotationTool: selectedAnnotationTool,
                         penStyle: penStyle,
                         onDocumentModified: markPDFAsModified
@@ -166,10 +184,6 @@ struct ContentView: View {
                     self.totalPageCount = document.pageCount
                     self.pageHistory = []
                     self.selectedAnnotationTool = .browse
-                    self.penStyle = .defaultPen
-                    self.penColorSlots = AnnotationStyle.defaultPenColorSlots
-                    self.selectedPenColorIndex = 0
-                    self.selectedPenLineWidthIndex = 1
                     self.hasUnsavedPDFChanges = false
                     sendZoomCommand(.fitWidth)
 
@@ -317,10 +331,16 @@ struct ContentView: View {
         totalPageCount = 0
         pageHistory = []
         selectedAnnotationTool = .browse
-        penStyle = .defaultPen
-        penColorSlots = AnnotationStyle.defaultPenColorSlots
-        selectedPenColorIndex = 0
-        selectedPenLineWidthIndex = 1
+        suppressNextPenDrawingClick = false
+    }
+
+    private func saveAnnotationSettings() {
+        annotationSettingsStore.save(
+            penColorSlots: penColorSlots,
+            penLineWidths: penLineWidths,
+            selectedPenColorIndex: selectedPenColorIndex,
+            selectedPenLineWidthIndex: selectedPenLineWidthIndex
+        )
     }
 }
 

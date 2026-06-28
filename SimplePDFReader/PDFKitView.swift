@@ -14,6 +14,7 @@ struct PDFKitView: NSViewRepresentable {
 
     @Binding var currentPageNumber: Int
     @Binding var totalPageCount: Int
+    @Binding var suppressNextPenDrawingClick: Bool
 
     let selectedAnnotationTool: AnnotationTool
     let penStyle: AnnotationStyle
@@ -30,6 +31,7 @@ struct PDFKitView: NSViewRepresentable {
         pdfView.document = document
         pdfView.selectedAnnotationTool = selectedAnnotationTool
         pdfView.penStyle = penStyle
+        pdfView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
         pdfView.onDocumentModified = onDocumentModified
         pdfView.onNavigationJump = { previousPageNumber, currentPageNumber in
             DispatchQueue.main.async {
@@ -74,6 +76,7 @@ struct PDFKitView: NSViewRepresentable {
         if let trackingPDFView = pdfView as? TrackingPDFView {
             trackingPDFView.selectedAnnotationTool = selectedAnnotationTool
             trackingPDFView.penStyle = penStyle
+            trackingPDFView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
             trackingPDFView.onDocumentModified = onDocumentModified
         }
 
@@ -214,6 +217,7 @@ final class TrackingPDFView: PDFView {
     var onNavigationJump: ((Int, Int) -> Void)?
     var onDocumentModified: (() -> Void)?
     var suppressesNextNavigationHistory: Bool = false
+    var suppressNextPenDrawingClick: Binding<Bool>?
     var penStyle: AnnotationStyle = .defaultPen {
         didSet {
             updatePenCursor()
@@ -341,6 +345,11 @@ final class TrackingPDFView: PDFView {
 
         clearSelection()
         updatePenCursor()
+
+        if suppressNextPenDrawingClick?.wrappedValue == true {
+            suppressNextPenDrawingClick?.wrappedValue = false
+            return
+        }
 
         if let scroller = scroller(at: event) {
             activeScroller = scroller
