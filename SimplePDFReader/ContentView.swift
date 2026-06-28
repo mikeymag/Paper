@@ -33,6 +33,9 @@ struct ContentView: View {
     @State private var pageHistory: [Int] = []
     @State private var selectedAnnotationTool: AnnotationTool = .browse
     @State private var penStyle: AnnotationStyle = .defaultPen
+    @State private var penColorSlots: [NSColor] = AnnotationStyle.defaultPenColorSlots
+    @State private var selectedPenColorIndex: Int = 0
+    @State private var selectedPenLineWidthIndex: Int = 1
     @State private var hasUnsavedPDFChanges: Bool = false
     @State private var isShowingSaveConfirmation: Bool = false
     @State private var pendingCloseAction: PendingPDFCloseAction?
@@ -46,6 +49,14 @@ struct ContentView: View {
                 zoomOut: { sendZoomCommand(.zoomOut) },
                 zoomIn: { sendZoomCommand(.zoomIn) },
                 fitWidth: { sendZoomCommand(.fitWidth) }
+            )
+
+            AnnotationOptionsBarView(
+                selectedAnnotationTool: selectedAnnotationTool,
+                penStyle: $penStyle,
+                penColorSlots: $penColorSlots,
+                selectedPenColorIndex: $selectedPenColorIndex,
+                selectedPenLineWidthIndex: $selectedPenLineWidthIndex
             )
 
             // PDF 显示区域
@@ -155,6 +166,10 @@ struct ContentView: View {
                     self.totalPageCount = document.pageCount
                     self.pageHistory = []
                     self.selectedAnnotationTool = .browse
+                    self.penStyle = .defaultPen
+                    self.penColorSlots = AnnotationStyle.defaultPenColorSlots
+                    self.selectedPenColorIndex = 0
+                    self.selectedPenLineWidthIndex = 1
                     self.hasUnsavedPDFChanges = false
                     sendZoomCommand(.fitWidth)
 
@@ -302,6 +317,10 @@ struct ContentView: View {
         totalPageCount = 0
         pageHistory = []
         selectedAnnotationTool = .browse
+        penStyle = .defaultPen
+        penColorSlots = AnnotationStyle.defaultPenColorSlots
+        selectedPenColorIndex = 0
+        selectedPenLineWidthIndex = 1
     }
 }
 

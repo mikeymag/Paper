@@ -32,6 +32,18 @@ struct AnnotationStyle {
 
     static let defaultPen = AnnotationStyle(
         color: .systemRed,
-        lineWidth: 1.6
+        lineWidth: 2.4
     )
+
+    static let defaultPenColorSlots: [NSColor] = [
+        .systemRed,
+        .systemGreen,
+        .black
+    ]
+
+    static let defaultPenLineWidths: [CGFloat] = [
+        1.2,
+        2.4,
+        4.0
+    ]
 }

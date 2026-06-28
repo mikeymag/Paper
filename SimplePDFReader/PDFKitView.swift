@@ -241,8 +241,9 @@ final class TrackingPDFView: PDFView {
     private var penTrackingArea: NSTrackingArea?
     private var straightenPenTimer: Timer?
     private var hasStraightenedActivePenPath: Bool = false
-    private let straightenPenDelay: TimeInterval = 0.6
+    private let straightenPenDelay: TimeInterval = 0.5
     private var annotationUndoStack: [PDFAnnotationUndoItem] = []
+    private weak var activeScroller: NSScroller?
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -340,6 +341,13 @@ final class TrackingPDFView: PDFView {
 
         clearSelection()
         updatePenCursor()
+
+        if let scroller = scroller(at: event) {
+            activeScroller = scroller
+            scroller.mouseDown(with: event)
+            return
+        }
+
         startPenDrawing(with: event)
     }
 
@@ -350,6 +358,12 @@ final class TrackingPDFView: PDFView {
         }
 
         updatePenCursor()
+
+        if let activeScroller = activeScroller {
+            activeScroller.mouseDragged(with: event)
+            return
+        }
+
         continuePenDrawing(with: event)
     }
 
@@ -360,6 +374,13 @@ final class TrackingPDFView: PDFView {
         }
 
         updatePenCursor()
+
+        if let activeScroller = activeScroller {
+            activeScroller.mouseUp(with: event)
+            self.activeScroller = nil
+            return
+        }
+
         continuePenDrawing(with: event)
         finishPenDrawing()
     }
@@ -449,16 +470,18 @@ final class TrackingPDFView: PDFView {
         }
 
         if hasStraightenedActivePenPath {
-            return
+            activePenPoints[activePenPoints.count - 1] = drawingLocation.point
+        } else {
+            activePenPoints.append(drawingLocation.point)
+            schedulePenStraightening()
         }
 
-        activePenPoints.append(drawingLocation.point)
         refreshActivePenAnnotation()
-        schedulePenStraightening()
     }
 
     private func finishPenDrawing() {
         cancelPenStraightening()
+        activeScroller = nil
         if let activePenPage = activePenPage,
            let activePenAnnotation = activePenAnnotation {
             annotationUndoStack.append(
@@ -565,6 +588,27 @@ final class TrackingPDFView: PDFView {
 
     private var internalScrollView: NSScrollView? {
         findScrollView(in: self)
+    }
+
+    private func scroller(at event: NSEvent) -> NSScroller? {
+        guard let scrollView = internalScrollView else {
+            return nil
+        }
+
+        let windowPoint = event.locationInWindow
+        let scrollers = [
+            scrollView.horizontalScroller,
+            scrollView.verticalScroller
+        ].compactMap { $0 }
+
+        return scrollers.first { scroller in
+            guard !scroller.isHidden else {
+                return false
+            }
+
+            let pointInScroller = scroller.convert(windowPoint, from: nil)
+            return scroller.bounds.contains(pointInScroller)
+        }
     }
 
     private func findScrollView(in view: NSView) -> NSScrollView? {
