@@ -274,7 +274,6 @@ final class TrackingPDFView: PDFView {
     private var annotationUndoStack: [AnnotationUndoAction] = []
     private var trackedInkStrokes: [ObjectIdentifier: TrackedInkStroke] = [:]
     private var activeEraserUndoGroup: EraserUndoGroup?
-    private weak var activeScroller: NSScroller?
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -380,9 +379,7 @@ final class TrackingPDFView: PDFView {
             return
         }
 
-        if let scroller = scroller(at: event) {
-            activeScroller = scroller
-            scroller.mouseDown(with: event)
+        if isOverScroller(event) {
             return
         }
 
@@ -400,12 +397,11 @@ final class TrackingPDFView: PDFView {
             return
         }
 
-        updateAnnotationCursor()
-
-        if let activeScroller = activeScroller {
-            activeScroller.mouseDragged(with: event)
+        if isOverScroller(event) {
             return
         }
+
+        updateAnnotationCursor()
 
         if selectedAnnotationTool == .pen {
             continuePenDrawing(with: event)
@@ -420,13 +416,11 @@ final class TrackingPDFView: PDFView {
             return
         }
 
-        updateAnnotationCursor()
-
-        if let activeScroller = activeScroller {
-            activeScroller.mouseUp(with: event)
-            self.activeScroller = nil
+        if isOverScroller(event) {
             return
         }
+
+        updateAnnotationCursor()
 
         if selectedAnnotationTool == .pen {
             continuePenDrawing(with: event)
@@ -533,7 +527,6 @@ final class TrackingPDFView: PDFView {
 
     private func finishPenDrawing() {
         cancelPenStraightening()
-        activeScroller = nil
         if let activePenPage = activePenPage,
            let activePenAnnotation = activePenAnnotation {
             trackedInkStrokes[ObjectIdentifier(activePenAnnotation)] = TrackedInkStroke(
@@ -1016,9 +1009,9 @@ final class TrackingPDFView: PDFView {
         findScrollView(in: self)
     }
 
-    private func scroller(at event: NSEvent) -> NSScroller? {
+    private func isOverScroller(_ event: NSEvent) -> Bool {
         guard let scrollView = internalScrollView else {
-            return nil
+            return false
         }
 
         let windowPoint = event.locationInWindow
@@ -1027,7 +1020,7 @@ final class TrackingPDFView: PDFView {
             scrollView.verticalScroller
         ].compactMap { $0 }
 
-        return scrollers.first { scroller in
+        return scrollers.contains { scroller in
             guard !scroller.isHidden else {
                 return false
             }

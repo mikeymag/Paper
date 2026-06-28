@@ -21,10 +21,10 @@ struct AnnotationOptionsBarView: View {
     let onSettingsChanged: () -> Void
     let suppressNextPDFClick: () -> Void
 
-    @State private var isShowingColorPicker: Bool = false
     @State private var colorPickerHue: CGFloat = 0
     @State private var colorPickerSaturation: CGFloat = 1
     @State private var colorPickerBrightness: CGFloat = 1
+    @State private var activeColorPickerIndex: Int?
     @State private var activeLineWidthPopoverIndex: Int?
     @State private var activeEraserDiameterPopoverIndex: Int?
 
@@ -79,11 +79,9 @@ struct AnnotationOptionsBarView: View {
 
     private var penOptionsView: some View {
         HStack(spacing: 14.4) {
-            ForEach(0..<3, id: \.self) { index in
+            ForEach(penColorSlots.indices, id: \.self) { index in
                 colorDot(index: index)
             }
-
-            colorWheelButton
 
             Rectangle()
                 .fill(Color.primary.opacity(0.22))
@@ -195,7 +193,13 @@ struct AnnotationOptionsBarView: View {
 
     private func colorDot(index: Int) -> some View {
         Button {
-            selectPenColor(index)
+            if selectedPenColorIndex == index {
+                prepareColorPickerFromSelectedSlot()
+                suppressNextPDFClick()
+                activeColorPickerIndex = index
+            } else {
+                selectPenColor(index)
+            }
         } label: {
             Circle()
                 .fill(Color(nsColor: penColorSlots[index]))
@@ -211,45 +215,37 @@ struct AnnotationOptionsBarView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .popover(
+            isPresented: Binding(
+                get: { activeColorPickerIndex == index },
+                set: { isPresented in
+                    if !isPresented, activeColorPickerIndex == index {
+                        activeColorPickerIndex = nil
+                    }
+                }
+            ),
+            arrowEdge: .bottom
+        ) {
+            PenColorPickerPopover(
+                hue: $colorPickerHue,
+                saturation: $colorPickerSaturation,
+                brightness: $colorPickerBrightness,
+                selectedColor: selectedPickerColor,
+                updateColor: {
+                    applyPickerColor()
+                    suppressNextPDFClick()
+                }
+            )
+        }
     }
 
-    private var colorWheelButton: some View {
-        ZStack {
-            Button {
-                prepareColorPickerFromSelectedSlot()
-                suppressNextPDFClick()
-                isShowingColorPicker = true
-            } label: {
-                Circle()
-                    .fill(
-                        AngularGradient(
-                            colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red],
-                            center: .center
-                        )
-                    )
-                    .frame(width: 21.6, height: 21.6)
-                    .overlay(
-                        Circle()
-                            .stroke(Color.primary.opacity(0.18), lineWidth: 0.6)
-                    )
-                    .frame(width: 28.8, height: 28.8)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-
-            Color.clear
-                .frame(width: 1, height: 1)
-                .offset(x: 45.6)
-                .popover(isPresented: $isShowingColorPicker, arrowEdge: .bottom) {
-                    PenColorPickerPopover(
-                        hue: $colorPickerHue,
-                        saturation: $colorPickerSaturation,
-                        brightness: $colorPickerBrightness,
-                        selectedColor: selectedPickerColor,
-                        updateColor: applyPickerColor
-                    )
-                }
+    private func colorSlotIndexForPicker() -> Int {
+        if let activeColorPickerIndex,
+           penColorSlots.indices.contains(activeColorPickerIndex) {
+            return activeColorPickerIndex
         }
+
+        return selectedPenColorIndex
     }
 
     private func lineWidthDot(index: Int) -> some View {
@@ -352,21 +348,22 @@ struct AnnotationOptionsBarView: View {
     }
 
     private func lineWidthDotDiameter(for index: Int) -> CGFloat {
-        let lineWidth = min(max(lineWidth(for: index), 0.2), 5)
+        let sortedIndexes = penLineWidths.indices.sorted { firstIndex, secondIndex in
+            let firstWidth = lineWidth(for: firstIndex)
+            let secondWidth = lineWidth(for: secondIndex)
 
-        if lineWidth < 2 {
-            return interpolate(
-                value: lineWidth,
-                from: 0.2...2.0,
-                to: 9.6...11.5
-            )
+            if firstWidth == secondWidth {
+                return firstIndex < secondIndex
+            }
+
+            return firstWidth < secondWidth
         }
 
-        return interpolate(
-            value: lineWidth,
-            from: 2.0...5.0,
-            to: 11.5...25.9
-        )
+        guard let rank = sortedIndexes.firstIndex(of: index) else {
+            return 2
+        }
+
+        return [CGFloat(8), 13.5, 19][rank]
     }
 
     private func interpolate(value: CGFloat, from input: ClosedRange<CGFloat>, to output: ClosedRange<CGFloat>) -> CGFloat {
@@ -375,11 +372,13 @@ struct AnnotationOptionsBarView: View {
     }
 
     private func prepareColorPickerFromSelectedSlot() {
-        guard penColorSlots.indices.contains(selectedPenColorIndex) else {
+        let colorIndex = colorSlotIndexForPicker()
+
+        guard penColorSlots.indices.contains(colorIndex) else {
             return
         }
 
-        let color = penColorSlots[selectedPenColorIndex].usingColorSpace(.deviceRGB) ?? .systemRed
+        let color = penColorSlots[colorIndex].usingColorSpace(.deviceRGB) ?? .systemRed
         var hue: CGFloat = 0
         var saturation: CGFloat = 0
         var brightness: CGFloat = 0
@@ -392,11 +391,13 @@ struct AnnotationOptionsBarView: View {
     }
 
     private func applyPickerColor() {
-        guard penColorSlots.indices.contains(selectedPenColorIndex) else {
+        let colorIndex = colorSlotIndexForPicker()
+
+        guard penColorSlots.indices.contains(colorIndex) else {
             return
         }
 
-        penColorSlots[selectedPenColorIndex] = selectedPickerColor
+        penColorSlots[colorIndex] = selectedPickerColor
         updatePenColor()
         suppressNextPDFClick()
         onSettingsChanged()

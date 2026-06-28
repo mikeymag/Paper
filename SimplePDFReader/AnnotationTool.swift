@@ -38,7 +38,8 @@ struct AnnotationStyle {
     static let defaultPenColorSlots: [NSColor] = [
         .systemRed,
         .systemGreen,
-        .black
+        .black,
+        .systemBlue
     ]
 
     static let defaultPenLineWidths: [CGFloat] = [
@@ -159,7 +160,7 @@ struct AnnotationSettingsStore {
         let eraserMode = Self.eraserMode(from: dictionary["eraserMode"] as? String)
 
         let settings = AnnotationSettings(
-            penColorSlots: colorSlots?.prefix(3).map { $0 } ?? AnnotationStyle.defaultPenColorSlots,
+            penColorSlots: colorSlots?.prefix(4).map { $0 } ?? AnnotationStyle.defaultPenColorSlots,
             penLineWidths: lineWidths?.prefix(3).map { Self.clampedLineWidth($0) } ?? AnnotationStyle.defaultPenLineWidths,
             eraserDiameters: eraserDiameters?.prefix(3).map { Self.clampedEraserDiameter($0) } ?? EraserStyle.defaultDiameters,
             selectedPenColorIndex: dictionary["selectedPenColorIndex"] as? Int ?? 0,
@@ -169,7 +170,7 @@ struct AnnotationSettingsStore {
         )
 
         return AnnotationSettings(
-            penColorSlots: settings.penColorSlots.count == 3 ? settings.penColorSlots : AnnotationStyle.defaultPenColorSlots,
+            penColorSlots: Self.normalizedPenColorSlots(settings.penColorSlots),
             penLineWidths: settings.penLineWidths.count == 3 ? settings.penLineWidths : AnnotationStyle.defaultPenLineWidths,
             eraserDiameters: settings.eraserDiameters.count == 3 ? settings.eraserDiameters : EraserStyle.defaultDiameters,
             selectedPenColorIndex: settings.clampedSelectedPenColorIndex,
@@ -189,7 +190,7 @@ struct AnnotationSettingsStore {
         eraserMode: EraserMode
     ) {
         let settings = AnnotationSettings(
-            penColorSlots: penColorSlots.count == 3 ? penColorSlots : AnnotationStyle.defaultPenColorSlots,
+            penColorSlots: Self.normalizedPenColorSlots(penColorSlots),
             penLineWidths: penLineWidths.count == 3 ? penLineWidths.map { Self.clampedLineWidth($0) } : AnnotationStyle.defaultPenLineWidths,
             eraserDiameters: eraserDiameters.count == 3 ? eraserDiameters.map { Self.clampedEraserDiameter($0) } : EraserStyle.defaultDiameters,
             selectedPenColorIndex: selectedPenColorIndex,
@@ -212,6 +213,16 @@ struct AnnotationSettingsStore {
 
     private static func clampedLineWidth(_ lineWidth: CGFloat) -> CGFloat {
         min(max(lineWidth, 0.2), 5)
+    }
+
+    private static func normalizedPenColorSlots(_ colorSlots: [NSColor]) -> [NSColor] {
+        var slots = Array(colorSlots.prefix(4))
+
+        while slots.count < 4 {
+            slots.append(AnnotationStyle.defaultPenColorSlots[slots.count])
+        }
+
+        return slots
     }
 
     private static func clampedEraserDiameter(_ diameter: CGFloat) -> CGFloat {
