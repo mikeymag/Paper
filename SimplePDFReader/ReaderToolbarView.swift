@@ -42,20 +42,40 @@ struct ReaderToolbarView: View {
         .background(Color.gray.opacity(0.12))
         .overlay(alignment: .leading) {
             GeometryReader { geometry in
-                Button {
-                    toggleAnnotationTool(.pen)
-                } label: {
-                    PenToolIconView(isSelected: selectedAnnotationTool == .pen)
-                        .frame(width: 29, height: 29)
-                        .frame(width: 40, height: 34)
-                        .contentShape(Rectangle())
+                let penX = geometry.size.width * 0.40
+                let eraserX = geometry.size.width * 0.45
+
+                ZStack {
+                    Button {
+                        toggleAnnotationTool(.pen)
+                    } label: {
+                        PenToolIconView(isSelected: selectedAnnotationTool == .pen)
+                            .frame(width: 29, height: 29)
+                            .frame(width: 40, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("笔")
+                    .position(
+                        x: penX,
+                        y: geometry.size.height / 2
+                    )
+
+                    Button {
+                        toggleAnnotationTool(.eraser)
+                    } label: {
+                        EraserToolIconView(isSelected: selectedAnnotationTool == .eraser)
+                            .frame(width: 29, height: 29)
+                            .frame(width: 40, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("橡皮")
+                    .position(
+                        x: eraserX,
+                        y: geometry.size.height / 2
+                    )
                 }
-                .buttonStyle(.plain)
-                .help("笔")
-                .position(
-                    x: geometry.size.width * 0.33,
-                    y: geometry.size.height / 2
-                )
             }
         }
     }

@@ -23,12 +23,22 @@ struct AnnotationOptionsBarView: View {
     @State private var colorPickerSaturation: CGFloat = 1
     @State private var colorPickerBrightness: CGFloat = 1
     @State private var activeLineWidthPopoverIndex: Int?
+    @State private var selectedEraserDiameterIndex: Int = 0
+
+    private let eraserDiameters: [CGFloat] = [7, 9, 11]
 
     var body: some View {
         if selectedAnnotationTool.showsOptionsBar {
             HStack(spacing: 14.4) {
-                if selectedAnnotationTool == .pen {
+                switch selectedAnnotationTool {
+                case .pen:
                     penOptionsView
+
+                case .eraser:
+                    eraserOptionsView
+
+                default:
+                    EmptyView()
                 }
             }
             .frame(height: 47)
@@ -43,6 +53,21 @@ struct AnnotationOptionsBarView: View {
                 .fill(Color.gray.opacity(0.18))
             )
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var eraserOptionsView: some View {
+        HStack(spacing: 14.4) {
+            HStack(spacing: 11.5) {
+                ForEach(eraserDiameters.indices, id: \.self) { index in
+                    eraserDiameterDot(index: index)
+                }
+            }
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.22))
+                .frame(width: 1.2, height: 28.8)
+                .padding(.horizontal, 2.4)
         }
     }
 
@@ -65,6 +90,30 @@ struct AnnotationOptionsBarView: View {
                 }
             }
         }
+    }
+
+    private func eraserDiameterDot(index: Int) -> some View {
+        Button {
+            selectedEraserDiameterIndex = index
+        } label: {
+            Circle()
+                .fill(Color.primary.opacity(selectedEraserDiameterIndex == index ? 0.78 : 0.42))
+                .frame(
+                    width: eraserDiameterDotSize(for: index),
+                    height: eraserDiameterDotSize(for: index)
+                )
+                .frame(width: 28.8, height: 28.8)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func eraserDiameterDotSize(for index: Int) -> CGFloat {
+        guard eraserDiameters.indices.contains(index) else {
+            return 8
+        }
+
+        return eraserDiameters[index] * 0.5
     }
 
     private func colorDot(index: Int) -> some View {
