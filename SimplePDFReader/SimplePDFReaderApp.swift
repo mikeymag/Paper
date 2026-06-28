@@ -9,6 +9,8 @@ import SwiftUI
 
 @main
 struct SimplePDFReaderApp: App {
+    @NSApplicationDelegateAdaptor(AppLifecycleCoordinator.self) private var appLifecycleCoordinator
+
     var body: some Scene {
         WindowGroup {
             ContentView()

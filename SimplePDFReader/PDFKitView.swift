@@ -15,6 +15,9 @@ struct PDFKitView: NSViewRepresentable {
     @Binding var currentPageNumber: Int
     @Binding var totalPageCount: Int
 
+    let selectedAnnotationTool: AnnotationTool
+    let penStyle: AnnotationStyle
+    let onDocumentModified: () -> Void
     let onPageChanged: (Int, Int) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -25,6 +28,9 @@ struct PDFKitView: NSViewRepresentable {
         let pdfView = TrackingPDFView()
 
         pdfView.document = document
+        pdfView.selectedAnnotationTool = selectedAnnotationTool
+        pdfView.penStyle = penStyle
+        pdfView.onDocumentModified = onDocumentModified
         pdfView.onNavigationJump = { previousPageNumber, currentPageNumber in
             DispatchQueue.main.async {
                 context.coordinator.parent?.onPageChanged(previousPageNumber, currentPageNumber)
@@ -63,6 +69,12 @@ struct PDFKitView: NSViewRepresentable {
             pdfView.autoScales = true
 
             updatePageInfo(from: pdfView, context: context)
+        }
+
+        if let trackingPDFView = pdfView as? TrackingPDFView {
+            trackingPDFView.selectedAnnotationTool = selectedAnnotationTool
+            trackingPDFView.penStyle = penStyle
+            trackingPDFView.onDocumentModified = onDocumentModified
         }
 
         handleZoomCommand(pdfView, context: context)
@@ -195,10 +207,74 @@ struct PDFKitView: NSViewRepresentable {
 }
 
 final class TrackingPDFView: PDFView {
+    override var acceptsFirstResponder: Bool {
+        true
+    }
+
     var onNavigationJump: ((Int, Int) -> Void)?
+    var onDocumentModified: (() -> Void)?
     var suppressesNextNavigationHistory: Bool = false
+    var penStyle: AnnotationStyle = .defaultPen {
+        didSet {
+            updatePenCursor()
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+    var selectedAnnotationTool: AnnotationTool = .browse {
+        didSet {
+            if selectedAnnotationTool == .pen {
+                clearSelection()
+                updatePenCursor()
+            } else {
+                finishPenDrawing()
+                NSCursor.arrow.set()
+            }
+
+            window?.invalidateCursorRects(for: self)
+        }
+    }
 
     private var isTrackingNavigation: Bool = false
+    private var activePenPage: PDFPage?
+    private var activePenPoints: [CGPoint] = []
+    private var activePenAnnotation: PDFAnnotation?
+    private var penTrackingArea: NSTrackingArea?
+    private var straightenPenTimer: Timer?
+    private var hasStraightenedActivePenPath: Bool = false
+    private let straightenPenDelay: TimeInterval = 0.6
+    private var annotationUndoStack: [PDFAnnotationUndoItem] = []
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+
+        if let penTrackingArea = penTrackingArea {
+            removeTrackingArea(penTrackingArea)
+        }
+
+        let options: NSTrackingArea.Options = [
+            .activeInKeyWindow,
+            .inVisibleRect,
+            .mouseEnteredAndExited,
+            .mouseMoved,
+            .cursorUpdate
+        ]
+        let trackingArea = NSTrackingArea(
+            rect: bounds,
+            options: options,
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(trackingArea)
+        penTrackingArea = trackingArea
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if selectedAnnotationTool == .pen {
+            return self
+        }
+
+        return super.hitTest(point)
+    }
 
     override func go(to page: PDFPage) {
         performTrackedNavigation(to: page) {
@@ -210,6 +286,106 @@ final class TrackingPDFView: PDFView {
         performTrackedNavigation(to: destination.page) {
             super.go(to: destination)
         }
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+
+        if selectedAnnotationTool == .pen {
+            addCursorRect(bounds, cursor: makePenCursor())
+        }
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        guard selectedAnnotationTool == .pen else {
+            super.cursorUpdate(with: event)
+            return
+        }
+
+        updatePenCursor()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard selectedAnnotationTool == .pen else {
+            super.mouseEntered(with: event)
+            return
+        }
+
+        updatePenCursor()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard selectedAnnotationTool == .pen else {
+            super.mouseExited(with: event)
+            return
+        }
+
+        NSCursor.arrow.set()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard selectedAnnotationTool == .pen else {
+            super.mouseMoved(with: event)
+            return
+        }
+
+        updatePenCursor()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard selectedAnnotationTool == .pen else {
+            super.mouseDown(with: event)
+            return
+        }
+
+        clearSelection()
+        updatePenCursor()
+        startPenDrawing(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard selectedAnnotationTool == .pen else {
+            super.mouseDragged(with: event)
+            return
+        }
+
+        updatePenCursor()
+        continuePenDrawing(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard selectedAnnotationTool == .pen else {
+            super.mouseUp(with: event)
+            return
+        }
+
+        updatePenCursor()
+        continuePenDrawing(with: event)
+        finishPenDrawing()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard selectedAnnotationTool == .pen else {
+            super.scrollWheel(with: event)
+            return
+        }
+
+        if let internalScrollView = internalScrollView {
+            internalScrollView.scrollWheel(with: event)
+        } else {
+            super.scrollWheel(with: event)
+        }
+        updatePenCursor()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command),
+           event.charactersIgnoringModifiers?.lowercased() == "z" {
+            undoLastAnnotation()
+            return
+        }
+
+        super.keyDown(with: event)
     }
 
     private func performTrackedNavigation(to targetPage: PDFPage?, action: () -> Void) {
@@ -251,6 +427,184 @@ final class TrackingPDFView: PDFView {
 
         return document.index(for: page) + 1
     }
+
+    private func startPenDrawing(with event: NSEvent) {
+        guard let drawingLocation = drawingLocation(for: event) else {
+            return
+        }
+
+        window?.makeFirstResponder(self)
+        activePenPage = drawingLocation.page
+        activePenPoints = [drawingLocation.point]
+        hasStraightenedActivePenPath = false
+        onDocumentModified?()
+        refreshActivePenAnnotation()
+        schedulePenStraightening()
+    }
+
+    private func continuePenDrawing(with event: NSEvent) {
+        guard let drawingLocation = drawingLocation(for: event),
+              drawingLocation.page === activePenPage else {
+            return
+        }
+
+        if hasStraightenedActivePenPath {
+            return
+        }
+
+        activePenPoints.append(drawingLocation.point)
+        refreshActivePenAnnotation()
+        schedulePenStraightening()
+    }
+
+    private func finishPenDrawing() {
+        cancelPenStraightening()
+        if let activePenPage = activePenPage,
+           let activePenAnnotation = activePenAnnotation {
+            annotationUndoStack.append(
+                PDFAnnotationUndoItem(
+                    page: activePenPage,
+                    annotation: activePenAnnotation
+                )
+            )
+        }
+        activePenAnnotation = nil
+        activePenPage = nil
+        activePenPoints = []
+        hasStraightenedActivePenPath = false
+    }
+
+    private func refreshActivePenAnnotation() {
+        guard let page = activePenPage,
+              activePenPoints.count > 0 else {
+            return
+        }
+
+        if let activePenAnnotation = activePenAnnotation {
+            page.removeAnnotation(activePenAnnotation)
+        }
+
+        let annotation = PDFAnnotation(
+            bounds: page.bounds(for: displayBox),
+            forType: .ink,
+            withProperties: nil
+        )
+        annotation.color = penStyle.color
+
+        let border = PDFBorder()
+        border.lineWidth = penStyle.lineWidth
+        annotation.border = border
+
+        let path = NSBezierPath()
+        path.lineWidth = penStyle.lineWidth
+
+        if let firstPoint = activePenPoints.first {
+            path.move(to: firstPoint)
+
+            for point in activePenPoints.dropFirst() {
+                path.line(to: point)
+            }
+        }
+
+        annotation.add(path)
+        page.addAnnotation(annotation)
+        activePenAnnotation = annotation
+    }
+
+    private func schedulePenStraightening() {
+        cancelPenStraightening()
+
+        let timer = Timer(
+            timeInterval: straightenPenDelay,
+            repeats: false
+        ) { [weak self] _ in
+            self?.straightenActivePenPath()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        straightenPenTimer = timer
+    }
+
+    private func cancelPenStraightening() {
+        straightenPenTimer?.invalidate()
+        straightenPenTimer = nil
+    }
+
+    private func straightenActivePenPath() {
+        straightenPenTimer = nil
+
+        guard !hasStraightenedActivePenPath,
+              activePenPoints.count >= 2,
+              let firstPoint = activePenPoints.first,
+              let lastPoint = activePenPoints.last else {
+            return
+        }
+
+        activePenPoints = [firstPoint, lastPoint]
+        hasStraightenedActivePenPath = true
+        refreshActivePenAnnotation()
+    }
+
+    private func undoLastAnnotation() {
+        guard let item = annotationUndoStack.popLast() else {
+            return
+        }
+
+        item.page.removeAnnotation(item.annotation)
+        onDocumentModified?()
+    }
+
+    private func drawingLocation(for event: NSEvent) -> (page: PDFPage, point: CGPoint)? {
+        let viewPoint = convert(event.locationInWindow, from: nil)
+
+        guard let page = page(for: viewPoint, nearest: true) else {
+            return nil
+        }
+
+        return (page, convert(viewPoint, to: page))
+    }
+
+    private var internalScrollView: NSScrollView? {
+        findScrollView(in: self)
+    }
+
+    private func findScrollView(in view: NSView) -> NSScrollView? {
+        if let scrollView = view as? NSScrollView {
+            return scrollView
+        }
+
+        for subview in view.subviews {
+            if let scrollView = findScrollView(in: subview) {
+                return scrollView
+            }
+        }
+
+        return nil
+    }
+
+    private func updatePenCursor() {
+        guard selectedAnnotationTool == .pen else {
+            return
+        }
+
+        makePenCursor().set()
+    }
+
+    private func makePenCursor() -> NSCursor {
+        let size = NSSize(width: 4, height: 4)
+        let image = NSImage(size: size)
+
+        image.lockFocus()
+        penStyle.color.setFill()
+        NSBezierPath(ovalIn: NSRect(origin: .zero, size: size)).fill()
+        image.unlockFocus()
+
+        return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
+    }
+}
+
+private struct PDFAnnotationUndoItem {
+    let page: PDFPage
+    let annotation: PDFAnnotation
 }
 
 struct ZoomCommand {

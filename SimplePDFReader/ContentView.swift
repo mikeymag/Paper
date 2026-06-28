@@ -6,11 +6,18 @@
 import SwiftUI
 import PDFKit
 import UniformTypeIdentifiers
+import AppKit
+
+private enum PendingPDFCloseAction {
+    case openPDF
+    case quitApp
+}
 
 struct ContentView: View {
     private let readingPositionStore = ReadingPositionStore()
 
     @State private var pdfDocument: PDFDocument?
+    @State private var currentPDFURL: URL?
     @State private var currentPDFIdentifier: String?
     @State private var zoomCommand = ZoomCommand(action: .none, id: 0)
     @State private var pageCommand = PageCommand(
@@ -23,45 +30,23 @@ struct ContentView: View {
     @State private var currentPageNumber: Int = 0
     @State private var totalPageCount: Int = 0
 
-    @State private var isPageIndicatorHovered: Bool = false
-    @State private var isEditingPageNumber: Bool = false
-    @State private var pageInputText: String = ""
-
     @State private var pageHistory: [Int] = []
-    @State private var isMemoryIndicatorHovered: Bool = false
-
-    @FocusState private var isPageInputFocused: Bool
+    @State private var selectedAnnotationTool: AnnotationTool = .browse
+    @State private var penStyle: AnnotationStyle = .defaultPen
+    @State private var hasUnsavedPDFChanges: Bool = false
+    @State private var isShowingSaveConfirmation: Bool = false
+    @State private var pendingCloseAction: PendingPDFCloseAction?
+    @State private var isTerminatingAfterConfirmation: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
-
-            // 顶部工具栏
-            HStack {
-                Button("打开 PDF") {
-                    openPDF()
-                }
-
-                Divider()
-                    .frame(height: 24)
-
-                Button("−") {
-                    sendZoomCommand(.zoomOut)
-                }
-                .font(.title2)
-
-                Button("+") {
-                    sendZoomCommand(.zoomIn)
-                }
-                .font(.title2)
-
-                Button("适应宽度") {
-                    sendZoomCommand(.fitWidth)
-                }
-
-                Spacer()
-            }
-            .padding(8)
-            .background(Color.gray.opacity(0.12))
+            ReaderToolbarView(
+                selectedAnnotationTool: $selectedAnnotationTool,
+                openPDF: requestOpenPDF,
+                zoomOut: { sendZoomCommand(.zoomOut) },
+                zoomIn: { sendZoomCommand(.zoomIn) },
+                fitWidth: { sendZoomCommand(.fitWidth) }
+            )
 
             // PDF 显示区域
             if let document = pdfDocument {
@@ -71,7 +56,10 @@ struct ContentView: View {
                         zoomCommand: $zoomCommand,
                         pageCommand: $pageCommand,
                         currentPageNumber: $currentPageNumber,
-                        totalPageCount: $totalPageCount
+                        totalPageCount: $totalPageCount,
+                        selectedAnnotationTool: selectedAnnotationTool,
+                        penStyle: penStyle,
+                        onDocumentModified: markPDFAsModified
                     ) { previousPageNumber, currentPageNumber in
                         rememberPageChange(
                             from: previousPageNumber,
@@ -80,10 +68,20 @@ struct ContentView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .bottomTrailing) {
-                        rightCornerControlsArea
+                        PageFloatingControlsView(
+                            currentPageNumber: currentPageNumber,
+                            totalPageCount: totalPageCount,
+                            jumpToPage: { pageNumber in
+                                sendPageCommand(.goToPage, pageNumber: pageNumber)
+                            },
+                            jumpToBottomPage: jumpToBottomPage
+                        )
                     }
                     .overlay(alignment: .bottomLeading) {
-                        memoryHoverArea
+                        PageMemoryControlView(
+                            rememberedPageNumber: pageHistory.last,
+                            jumpToRememberedPage: jumpToRememberedPage
+                        )
                     }
                 }
             } else {
@@ -103,126 +101,38 @@ struct ContentView: View {
         .onChange(of: currentPageNumber) { _, newPageNumber in
             saveCurrentReadingPosition(newPageNumber)
         }
-    }
-
-    private var rightCornerControlsArea: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Rectangle()
-                .fill(Color.clear)
-                .contentShape(Rectangle())
-
-            if isPageIndicatorHovered || isEditingPageNumber {
-                pageIndicatorView
-                    .padding(.trailing, 18)
-                    .padding(.bottom, 18)
-
-                bottomJumpView
-                    .padding(.trailing, 28)
-                    .padding(.bottom, 64)
+        .onAppear {
+            AppLifecycleCoordinator.shouldCancelTermination = {
+                handleAppTerminationRequest()
             }
         }
-        .frame(width: 190, height: 140)
-        .onHover { hovering in
-            isPageIndicatorHovered = hovering
+        .onDisappear {
+            AppLifecycleCoordinator.shouldCancelTermination = nil
         }
-        .zIndex(10)
-    }
-
-    private var memoryHoverArea: some View {
-        ZStack(alignment: .bottomLeading) {
-            Rectangle()
-                .fill(Color.clear)
-                .contentShape(Rectangle())
-
-            if isMemoryIndicatorHovered, pageHistory.last != nil {
-                memoryIndicatorView
-                    .padding(.leading, 18)
-                    .padding(.bottom, 18)
-            }
-        }
-        .frame(width: 270, height: 120)
-        .onHover { hovering in
-            isMemoryIndicatorHovered = hovering
-        }
-        .zIndex(10)
-    }
-
-    private var pageIndicatorView: some View {
-        HStack(spacing: 4) {
-            if isEditingPageNumber {
-                TextField("", text: $pageInputText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14, weight: .medium, design: .default))
-                    .frame(width: 42)
-                    .multilineTextAlignment(.center)
-                    .focused($isPageInputFocused)
-                    .onSubmit {
-                        confirmPageJump()
-                    }
-                    .onChange(of: isPageInputFocused) { _, focused in
-                        if !focused && isEditingPageNumber {
-                            cancelPageEditing()
-                        }
-                    }
-            } else {
-                Text("\(currentPageNumber)")
-                    .font(.system(size: 14, weight: .medium, design: .default))
-                    .foregroundColor(.primary)
-                    .padding(.horizontal, 3)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        beginPageEditing()
-                    }
+        .alert("是否保存修改", isPresented: $isShowingSaveConfirmation) {
+            Button("是") {
+                saveAndContinuePendingClose()
             }
 
-            Text("/")
-                .font(.system(size: 14, weight: .medium, design: .default))
-                .foregroundColor(.primary)
-
-            Text("\(totalPageCount)")
-                .font(.system(size: 14, weight: .medium, design: .default))
-                .foregroundColor(.primary)
+            Button("否", role: .destructive) {
+                discardAndContinuePendingClose()
+            }
+        } message: {
+            Text("当前 PDF 有未保存的修改。")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.gray.opacity(0.22))
-        )
     }
 
-    private var bottomJumpView: some View {
-        Button {
-            jumpToBottomPage()
-        } label: {
-            Image(systemName: "arrow.down.to.line")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundColor(Color.gray.opacity(0.62))
-                .frame(width: 29, height: 29)
-                .contentShape(Rectangle())
+    private func requestOpenPDF() {
+        guard !hasUnsavedPDFChanges else {
+            pendingCloseAction = .openPDF
+            isShowingSaveConfirmation = true
+            return
         }
-        .buttonStyle(.plain)
+
+        presentOpenPDFPanel()
     }
 
-    private var memoryIndicatorView: some View {
-        Button {
-            jumpToRememberedPage()
-        } label: {
-            Text("\(pageHistory.last ?? 0)")
-                .font(.system(size: 14, weight: .medium, design: .default))
-                .foregroundColor(.primary)
-                .frame(minWidth: 42)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.gray.opacity(0.22))
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func openPDF() {
+    private func presentOpenPDFPanel() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.pdf]
         panel.allowsMultipleSelection = false
@@ -239,14 +149,13 @@ struct ContentView: View {
                     )
 
                     self.currentPDFIdentifier = pdfIdentifier
+                    self.currentPDFURL = url
                     self.pdfDocument = document
                     self.currentPageNumber = 1
                     self.totalPageCount = document.pageCount
-                    self.isPageIndicatorHovered = false
-                    self.isEditingPageNumber = false
-                    self.pageInputText = ""
                     self.pageHistory = []
-                    self.isMemoryIndicatorHovered = false
+                    self.selectedAnnotationTool = .browse
+                    self.hasUnsavedPDFChanges = false
                     sendZoomCommand(.fitWidth)
 
                     if let savedPageNumber = savedPageNumber {
@@ -275,37 +184,6 @@ struct ContentView: View {
             recordsHistory: recordsHistory,
             id: pageCommand.id + 1
         )
-    }
-
-    private func beginPageEditing() {
-        pageInputText = ""
-        isEditingPageNumber = true
-
-        DispatchQueue.main.async {
-            isPageInputFocused = true
-        }
-    }
-
-    private func cancelPageEditing() {
-        isEditingPageNumber = false
-        pageInputText = ""
-    }
-
-    private func confirmPageJump() {
-        let trimmed = pageInputText.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard let targetPage = Int(trimmed),
-              targetPage >= 1,
-              targetPage <= totalPageCount else {
-            cancelPageEditing()
-            return
-        }
-
-        sendPageCommand(.goToPage, pageNumber: targetPage)
-
-        isEditingPageNumber = false
-        pageInputText = ""
-        isPageInputFocused = false
     }
 
     private func jumpToBottomPage() {
@@ -362,6 +240,68 @@ struct ContentView: View {
             for: currentPDFIdentifier,
             maxPageCount: totalPageCount
         )
+    }
+
+    private func markPDFAsModified() {
+        hasUnsavedPDFChanges = true
+    }
+
+    private func handleAppTerminationRequest() -> Bool {
+        guard hasUnsavedPDFChanges, !isTerminatingAfterConfirmation else {
+            return false
+        }
+
+        pendingCloseAction = .quitApp
+        isShowingSaveConfirmation = true
+        return true
+    }
+
+    private func saveAndContinuePendingClose() {
+        saveCurrentPDFChanges()
+        hasUnsavedPDFChanges = false
+        continuePendingClose()
+    }
+
+    private func discardAndContinuePendingClose() {
+        hasUnsavedPDFChanges = false
+        continuePendingClose()
+    }
+
+    private func saveCurrentPDFChanges() {
+        guard let pdfDocument = pdfDocument,
+              let currentPDFURL = currentPDFURL else {
+            return
+        }
+
+        pdfDocument.write(to: currentPDFURL)
+    }
+
+    private func continuePendingClose() {
+        let action = pendingCloseAction
+        pendingCloseAction = nil
+        clearCurrentPDF()
+
+        switch action {
+        case .openPDF:
+            presentOpenPDFPanel()
+
+        case .quitApp:
+            isTerminatingAfterConfirmation = true
+            NSApp.terminate(nil)
+
+        case .none:
+            break
+        }
+    }
+
+    private func clearCurrentPDF() {
+        pdfDocument = nil
+        currentPDFURL = nil
+        currentPDFIdentifier = nil
+        currentPageNumber = 0
+        totalPageCount = 0
+        pageHistory = []
+        selectedAnnotationTool = .browse
     }
 }
 
