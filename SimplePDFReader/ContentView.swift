@@ -8,7 +8,10 @@ import PDFKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
+    private let readingPositionStore = ReadingPositionStore()
+
     @State private var pdfDocument: PDFDocument?
+    @State private var currentPDFIdentifier: String?
     @State private var zoomCommand = ZoomCommand(action: .none, id: 0)
     @State private var pageCommand = PageCommand(
         action: .none,
@@ -97,6 +100,9 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 800, minHeight: 600)
+        .onChange(of: currentPageNumber) { _, newPageNumber in
+            saveCurrentReadingPosition(newPageNumber)
+        }
     }
 
     private var rightCornerControlsArea: some View {
@@ -226,6 +232,13 @@ struct ContentView: View {
         if panel.runModal() == .OK {
             if let url = panel.url {
                 if let document = PDFDocument(url: url) {
+                    let pdfIdentifier = readingPositionStore.identifier(for: url)
+                    let savedPageNumber = readingPositionStore.pageNumber(
+                        for: pdfIdentifier,
+                        maxPageCount: document.pageCount
+                    )
+
+                    self.currentPDFIdentifier = pdfIdentifier
                     self.pdfDocument = document
                     self.currentPageNumber = 1
                     self.totalPageCount = document.pageCount
@@ -235,6 +248,10 @@ struct ContentView: View {
                     self.pageHistory = []
                     self.isMemoryIndicatorHovered = false
                     sendZoomCommand(.fitWidth)
+
+                    if let savedPageNumber = savedPageNumber {
+                        restoreReadingPosition(savedPageNumber)
+                    }
                 }
             }
         }
@@ -321,6 +338,30 @@ struct ContentView: View {
         }
 
         pageHistory.append(previousPageNumber)
+    }
+
+    private func restoreReadingPosition(_ pageNumber: Int) {
+        DispatchQueue.main.async {
+            sendPageCommand(
+                .goToPage,
+                pageNumber: pageNumber,
+                recordsHistory: false
+            )
+        }
+    }
+
+    private func saveCurrentReadingPosition(_ pageNumber: Int) {
+        guard let currentPDFIdentifier = currentPDFIdentifier,
+              pageNumber >= 1,
+              pageNumber <= totalPageCount else {
+            return
+        }
+
+        readingPositionStore.save(
+            pageNumber: pageNumber,
+            for: currentPDFIdentifier,
+            maxPageCount: totalPageCount
+        )
     }
 }
 
