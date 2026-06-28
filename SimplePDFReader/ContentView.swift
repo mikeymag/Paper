@@ -38,6 +38,9 @@ struct ContentView: View {
     @State private var penLineWidths: [CGFloat] = AnnotationStyle.defaultPenLineWidths
     @State private var selectedPenColorIndex: Int = 0
     @State private var selectedPenLineWidthIndex: Int = 0
+    @State private var eraserStyle: EraserStyle = .defaultStyle
+    @State private var eraserDiameters: [CGFloat] = EraserStyle.defaultDiameters
+    @State private var selectedEraserDiameterIndex: Int = 0
     @State private var suppressNextPenDrawingClick: Bool = false
     @State private var hasUnsavedPDFChanges: Bool = false
     @State private var isShowingSaveConfirmation: Bool = false
@@ -51,6 +54,9 @@ struct ContentView: View {
         _penLineWidths = State(initialValue: annotationSettings.penLineWidths)
         _selectedPenColorIndex = State(initialValue: annotationSettings.clampedSelectedPenColorIndex)
         _selectedPenLineWidthIndex = State(initialValue: annotationSettings.clampedSelectedPenLineWidthIndex)
+        _eraserStyle = State(initialValue: annotationSettings.eraserStyle)
+        _eraserDiameters = State(initialValue: annotationSettings.eraserDiameters)
+        _selectedEraserDiameterIndex = State(initialValue: annotationSettings.clampedSelectedEraserDiameterIndex)
     }
 
     var body: some View {
@@ -70,6 +76,9 @@ struct ContentView: View {
                 penLineWidths: $penLineWidths,
                 selectedPenColorIndex: $selectedPenColorIndex,
                 selectedPenLineWidthIndex: $selectedPenLineWidthIndex,
+                eraserStyle: $eraserStyle,
+                eraserDiameters: $eraserDiameters,
+                selectedEraserDiameterIndex: $selectedEraserDiameterIndex,
                 onSettingsChanged: saveAnnotationSettings,
                 suppressNextPDFClick: {
                     suppressNextPenDrawingClick = true
@@ -88,6 +97,7 @@ struct ContentView: View {
                         suppressNextPenDrawingClick: $suppressNextPenDrawingClick,
                         selectedAnnotationTool: selectedAnnotationTool,
                         penStyle: penStyle,
+                        eraserStyle: eraserStyle,
                         onDocumentModified: markPDFAsModified
                     ) { previousPageNumber, currentPageNumber in
                         rememberPageChange(
@@ -339,7 +349,10 @@ struct ContentView: View {
             penColorSlots: penColorSlots,
             penLineWidths: penLineWidths,
             selectedPenColorIndex: selectedPenColorIndex,
-            selectedPenLineWidthIndex: selectedPenLineWidthIndex
+            selectedPenLineWidthIndex: selectedPenLineWidthIndex,
+            eraserDiameters: eraserDiameters,
+            selectedEraserDiameterIndex: selectedEraserDiameterIndex,
+            eraserMode: eraserStyle.mode
         )
     }
 }

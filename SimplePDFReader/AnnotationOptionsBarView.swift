@@ -14,6 +14,9 @@ struct AnnotationOptionsBarView: View {
     @Binding var penLineWidths: [CGFloat]
     @Binding var selectedPenColorIndex: Int
     @Binding var selectedPenLineWidthIndex: Int
+    @Binding var eraserStyle: EraserStyle
+    @Binding var eraserDiameters: [CGFloat]
+    @Binding var selectedEraserDiameterIndex: Int
 
     let onSettingsChanged: () -> Void
     let suppressNextPDFClick: () -> Void
@@ -23,9 +26,7 @@ struct AnnotationOptionsBarView: View {
     @State private var colorPickerSaturation: CGFloat = 1
     @State private var colorPickerBrightness: CGFloat = 1
     @State private var activeLineWidthPopoverIndex: Int?
-    @State private var selectedEraserDiameterIndex: Int = 0
-
-    private let eraserDiameters: [CGFloat] = [7, 9, 11]
+    @State private var activeEraserDiameterPopoverIndex: Int?
 
     var body: some View {
         if selectedAnnotationTool.showsOptionsBar {
@@ -68,6 +69,11 @@ struct AnnotationOptionsBarView: View {
                 .fill(Color.primary.opacity(0.22))
                 .frame(width: 1.2, height: 28.8)
                 .padding(.horizontal, 2.4)
+
+            HStack(spacing: 10) {
+                eraserModeButton(.wholeStroke)
+                eraserModeButton(.partial)
+            }
         }
     }
 
@@ -94,10 +100,18 @@ struct AnnotationOptionsBarView: View {
 
     private func eraserDiameterDot(index: Int) -> some View {
         Button {
-            selectedEraserDiameterIndex = index
+            if selectedEraserDiameterIndex == index {
+                suppressNextPDFClick()
+                activeEraserDiameterPopoverIndex = index
+            } else {
+                selectEraserDiameter(index)
+            }
         } label: {
             Circle()
-                .fill(Color.primary.opacity(selectedEraserDiameterIndex == index ? 0.78 : 0.42))
+                .stroke(
+                    Color.primary.opacity(selectedEraserDiameterIndex == index ? 0.82 : 0.38),
+                    lineWidth: selectedEraserDiameterIndex == index ? 1.8 : 0.8
+                )
                 .frame(
                     width: eraserDiameterDotSize(for: index),
                     height: eraserDiameterDotSize(for: index)
@@ -106,6 +120,47 @@ struct AnnotationOptionsBarView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .popover(
+            isPresented: Binding(
+                get: { activeEraserDiameterPopoverIndex == index },
+                set: { isPresented in
+                    if !isPresented, activeEraserDiameterPopoverIndex == index {
+                        activeEraserDiameterPopoverIndex = nil
+                    }
+                }
+            ),
+            arrowEdge: .top
+        ) {
+            EraserDiameterPickerPopover(
+                diameter: Binding(
+                    get: { eraserDiameter(for: index) },
+                    set: { newDiameter in
+                        setEraserDiameter(newDiameter, for: index)
+                    }
+                ),
+                updateDiameter: {
+                    eraserStyle.diameter = eraserDiameter(for: selectedEraserDiameterIndex)
+                    suppressNextPDFClick()
+                    onSettingsChanged()
+                }
+            )
+        }
+    }
+
+    private func eraserModeButton(_ mode: EraserMode) -> some View {
+        Button {
+            eraserStyle.mode = mode
+            onSettingsChanged()
+        } label: {
+            EraserModeIconView(
+                mode: mode,
+                isSelected: eraserStyle.mode == mode
+            )
+            .frame(width: 28.8, height: 28.8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(mode == .wholeStroke ? "整条擦除" : "局部擦除")
     }
 
     private func eraserDiameterDotSize(for index: Int) -> CGFloat {
@@ -113,7 +168,29 @@ struct AnnotationOptionsBarView: View {
             return 8
         }
 
-        return eraserDiameters[index] * 0.5
+        return eraserDiameters[index] * 1.6
+    }
+
+    private func selectEraserDiameter(_ index: Int) {
+        selectedEraserDiameterIndex = index
+        eraserStyle.diameter = eraserDiameter(for: index)
+        onSettingsChanged()
+    }
+
+    private func eraserDiameter(for index: Int) -> CGFloat {
+        guard eraserDiameters.indices.contains(index) else {
+            return EraserStyle.defaultDiameters[index]
+        }
+
+        return eraserDiameters[index]
+    }
+
+    private func setEraserDiameter(_ diameter: CGFloat, for index: Int) {
+        guard eraserDiameters.indices.contains(index) else {
+            return
+        }
+
+        eraserDiameters[index] = min(max(diameter, 3), 16.8)
     }
 
     private func colorDot(index: Int) -> some View {
@@ -422,6 +499,140 @@ private struct LineWidthPickerPopover: View {
 
     private var previewDiameter: CGFloat {
         min(max(lineWidth * 4.8, 3.6), 24)
+    }
+}
+
+private struct EraserModeIconView: View {
+    let mode: EraserMode
+    let isSelected: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = min(geometry.size.width, geometry.size.height)
+            let color = isSelected ? Color.blue.opacity(0.62) : Color.primary.opacity(0.52)
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(isSelected ? Color.blue.opacity(0.10) : Color.clear)
+
+                if mode == .wholeStroke {
+                    Path { path in
+                        path.move(to: CGPoint(x: size * 0.12, y: size * 0.62))
+                        path.addCurve(
+                            to: CGPoint(x: size * 0.88, y: size * 0.38),
+                            control1: CGPoint(x: size * 0.34, y: size * 0.28),
+                            control2: CGPoint(x: size * 0.64, y: size * 0.72)
+                        )
+                    }
+                    .stroke(
+                        color,
+                        style: StrokeStyle(
+                            lineWidth: 2.2,
+                            lineCap: .round,
+                            lineJoin: .round
+                        )
+                    )
+
+                    Path { path in
+                        path.move(to: CGPoint(x: size * 0.34, y: size * 0.30))
+                        path.addLine(to: CGPoint(x: size * 0.66, y: size * 0.70))
+                    }
+                    .stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                } else {
+                    Path { path in
+                        path.move(to: CGPoint(x: size * 0.12, y: size * 0.66))
+                        path.addCurve(
+                            to: CGPoint(x: size * 0.88, y: size * 0.34),
+                            control1: CGPoint(x: size * 0.32, y: size * 0.16),
+                            control2: CGPoint(x: size * 0.64, y: size * 0.84)
+                        )
+                    }
+                    .stroke(
+                        color,
+                        style: StrokeStyle(
+                            lineWidth: 2.2,
+                            lineCap: .round,
+                            lineJoin: .round,
+                            dash: [4, 3]
+                        )
+                    )
+
+                    Circle()
+                        .stroke(color, lineWidth: 1.4)
+                        .frame(width: size * 0.31, height: size * 0.31)
+                        .position(x: size * 0.50, y: size * 0.50)
+                }
+            }
+        }
+    }
+}
+
+private struct EraserDiameterPickerPopover: View {
+    @Binding var diameter: CGFloat
+
+    let updateDiameter: () -> Void
+
+    var body: some View {
+        HStack(spacing: 16.8) {
+            EraserDiameterSlider(
+                diameter: $diameter,
+                updateDiameter: updateDiameter
+            )
+            .frame(width: 180, height: 40.8)
+
+            Circle()
+                .stroke(Color.primary.opacity(0.72), lineWidth: 1.2)
+                .frame(width: previewDiameter, height: previewDiameter)
+                .frame(width: 36, height: 36)
+        }
+        .padding(.horizontal, 16.8)
+        .padding(.vertical, 14.4)
+    }
+
+    private var previewDiameter: CGFloat {
+        min(max(diameter * 1.8, 7), 33.6)
+    }
+}
+
+private struct EraserDiameterSlider: View {
+    @Binding var diameter: CGFloat
+
+    let updateDiameter: () -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let knobDiameter: CGFloat = 19.8
+            let knobRadius = knobDiameter / 2
+            let usableWidth = max(width - knobDiameter, 1)
+            let normalized = (diameter - 3) / (16.8 - 3)
+            let x = knobRadius + min(max(normalized, 0), 1) * usableWidth
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.22))
+                    .frame(height: 4.8)
+                    .padding(.horizontal, knobRadius)
+
+                Circle()
+                    .fill(Color.clear)
+                    .frame(width: knobDiameter, height: knobDiameter)
+                    .overlay(
+                        Circle()
+                            .stroke(Color.primary.opacity(0.62), lineWidth: 1.2)
+                    )
+                    .position(x: x, y: geometry.size.height / 2)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let normalized = min(max((value.location.x - knobRadius) / usableWidth, 0), 1)
+                        diameter = 3 + normalized * (16.8 - 3)
+                        updateDiameter()
+                    }
+            )
+        }
     }
 }
 

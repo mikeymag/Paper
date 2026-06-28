@@ -48,11 +48,31 @@ struct AnnotationStyle {
     ]
 }
 
+enum EraserMode {
+    case wholeStroke
+    case partial
+}
+
+struct EraserStyle {
+    var diameter: CGFloat
+    var mode: EraserMode
+
+    static let defaultStyle = EraserStyle(
+        diameter: 6,
+        mode: .wholeStroke
+    )
+
+    static let defaultDiameters: [CGFloat] = [6, 8, 10]
+}
+
 struct AnnotationSettings {
     var penColorSlots: [NSColor]
     var penLineWidths: [CGFloat]
+    var eraserDiameters: [CGFloat]
     var selectedPenColorIndex: Int
     var selectedPenLineWidthIndex: Int
+    var selectedEraserDiameterIndex: Int
+    var eraserMode: EraserMode
 
     var penStyle: AnnotationStyle {
         guard !penColorSlots.isEmpty, !penLineWidths.isEmpty else {
@@ -65,6 +85,17 @@ struct AnnotationSettings {
         return AnnotationStyle(
             color: penColorSlots[colorIndex],
             lineWidth: penLineWidths[lineWidthIndex]
+        )
+    }
+
+    var eraserStyle: EraserStyle {
+        guard !eraserDiameters.isEmpty else {
+            return .defaultStyle
+        }
+
+        return EraserStyle(
+            diameter: eraserDiameters[clampedSelectedEraserDiameterIndex],
+            mode: eraserMode
         )
     }
 
@@ -84,11 +115,22 @@ struct AnnotationSettings {
         return min(max(selectedPenLineWidthIndex, 0), penLineWidths.count - 1)
     }
 
+    var clampedSelectedEraserDiameterIndex: Int {
+        guard !eraserDiameters.isEmpty else {
+            return 0
+        }
+
+        return min(max(selectedEraserDiameterIndex, 0), eraserDiameters.count - 1)
+    }
+
     static let defaultValue = AnnotationSettings(
         penColorSlots: AnnotationStyle.defaultPenColorSlots,
         penLineWidths: AnnotationStyle.defaultPenLineWidths,
+        eraserDiameters: EraserStyle.defaultDiameters,
         selectedPenColorIndex: 0,
-        selectedPenLineWidthIndex: 0
+        selectedPenLineWidthIndex: 0,
+        selectedEraserDiameterIndex: 0,
+        eraserMode: .wholeStroke
     )
 }
 
@@ -111,19 +153,29 @@ struct AnnotationSettingsStore {
         let lineWidths = (dictionary["penLineWidths"] as? [Any])?.compactMap {
             Self.cgFloat(from: $0)
         }
+        let eraserDiameters = (dictionary["eraserDiameters"] as? [Any])?.compactMap {
+            Self.cgFloat(from: $0)
+        }
+        let eraserMode = Self.eraserMode(from: dictionary["eraserMode"] as? String)
 
         let settings = AnnotationSettings(
             penColorSlots: colorSlots?.prefix(3).map { $0 } ?? AnnotationStyle.defaultPenColorSlots,
             penLineWidths: lineWidths?.prefix(3).map { Self.clampedLineWidth($0) } ?? AnnotationStyle.defaultPenLineWidths,
+            eraserDiameters: eraserDiameters?.prefix(3).map { Self.clampedEraserDiameter($0) } ?? EraserStyle.defaultDiameters,
             selectedPenColorIndex: dictionary["selectedPenColorIndex"] as? Int ?? 0,
-            selectedPenLineWidthIndex: dictionary["selectedPenLineWidthIndex"] as? Int ?? 0
+            selectedPenLineWidthIndex: dictionary["selectedPenLineWidthIndex"] as? Int ?? 0,
+            selectedEraserDiameterIndex: dictionary["selectedEraserDiameterIndex"] as? Int ?? 0,
+            eraserMode: eraserMode
         )
 
         return AnnotationSettings(
             penColorSlots: settings.penColorSlots.count == 3 ? settings.penColorSlots : AnnotationStyle.defaultPenColorSlots,
             penLineWidths: settings.penLineWidths.count == 3 ? settings.penLineWidths : AnnotationStyle.defaultPenLineWidths,
+            eraserDiameters: settings.eraserDiameters.count == 3 ? settings.eraserDiameters : EraserStyle.defaultDiameters,
             selectedPenColorIndex: settings.clampedSelectedPenColorIndex,
-            selectedPenLineWidthIndex: settings.clampedSelectedPenLineWidthIndex
+            selectedPenLineWidthIndex: settings.clampedSelectedPenLineWidthIndex,
+            selectedEraserDiameterIndex: settings.clampedSelectedEraserDiameterIndex,
+            eraserMode: settings.eraserMode
         )
     }
 
@@ -131,26 +183,47 @@ struct AnnotationSettingsStore {
         penColorSlots: [NSColor],
         penLineWidths: [CGFloat],
         selectedPenColorIndex: Int,
-        selectedPenLineWidthIndex: Int
+        selectedPenLineWidthIndex: Int,
+        eraserDiameters: [CGFloat],
+        selectedEraserDiameterIndex: Int,
+        eraserMode: EraserMode
     ) {
         let settings = AnnotationSettings(
             penColorSlots: penColorSlots.count == 3 ? penColorSlots : AnnotationStyle.defaultPenColorSlots,
             penLineWidths: penLineWidths.count == 3 ? penLineWidths.map { Self.clampedLineWidth($0) } : AnnotationStyle.defaultPenLineWidths,
+            eraserDiameters: eraserDiameters.count == 3 ? eraserDiameters.map { Self.clampedEraserDiameter($0) } : EraserStyle.defaultDiameters,
             selectedPenColorIndex: selectedPenColorIndex,
-            selectedPenLineWidthIndex: selectedPenLineWidthIndex
+            selectedPenLineWidthIndex: selectedPenLineWidthIndex,
+            selectedEraserDiameterIndex: selectedEraserDiameterIndex,
+            eraserMode: eraserMode
         )
 
         let dictionary: [String: Any] = [
             "penColorSlots": settings.penColorSlots.map { $0.dictionaryRepresentation },
             "penLineWidths": settings.penLineWidths.map { Double($0) },
+            "eraserDiameters": settings.eraserDiameters.map { Double($0) },
             "selectedPenColorIndex": settings.clampedSelectedPenColorIndex,
-            "selectedPenLineWidthIndex": settings.clampedSelectedPenLineWidthIndex
+            "selectedPenLineWidthIndex": settings.clampedSelectedPenLineWidthIndex,
+            "selectedEraserDiameterIndex": settings.clampedSelectedEraserDiameterIndex,
+            "eraserMode": Self.string(from: settings.eraserMode)
         ]
         defaults.set(dictionary, forKey: storageKey)
     }
 
     private static func clampedLineWidth(_ lineWidth: CGFloat) -> CGFloat {
         min(max(lineWidth, 0.2), 5)
+    }
+
+    private static func clampedEraserDiameter(_ diameter: CGFloat) -> CGFloat {
+        min(max(diameter, 3), 16.8)
+    }
+
+    private static func eraserMode(from string: String?) -> EraserMode {
+        string == "partial" ? .partial : .wholeStroke
+    }
+
+    private static func string(from eraserMode: EraserMode) -> String {
+        eraserMode == .partial ? "partial" : "wholeStroke"
     }
 
     private static func cgFloat(from value: Any) -> CGFloat? {

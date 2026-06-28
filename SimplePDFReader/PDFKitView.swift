@@ -18,6 +18,7 @@ struct PDFKitView: NSViewRepresentable {
 
     let selectedAnnotationTool: AnnotationTool
     let penStyle: AnnotationStyle
+    let eraserStyle: EraserStyle
     let onDocumentModified: () -> Void
     let onPageChanged: (Int, Int) -> Void
 
@@ -31,6 +32,7 @@ struct PDFKitView: NSViewRepresentable {
         pdfView.document = document
         pdfView.selectedAnnotationTool = selectedAnnotationTool
         pdfView.penStyle = penStyle
+        pdfView.eraserStyle = eraserStyle
         pdfView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
         pdfView.onDocumentModified = onDocumentModified
         pdfView.onNavigationJump = { previousPageNumber, currentPageNumber in
@@ -44,6 +46,7 @@ struct PDFKitView: NSViewRepresentable {
         pdfView.displayDirection = .vertical
         pdfView.displaysPageBreaks = true
         pdfView.backgroundColor = NSColor.windowBackgroundColor
+        pdfView.rebuildTrackedInkStrokes()
 
         // 设置缩放范围
         pdfView.minScaleFactor = 0.10
@@ -70,12 +73,17 @@ struct PDFKitView: NSViewRepresentable {
             pdfView.maxScaleFactor = 8.00
             pdfView.autoScales = true
 
+            if let trackingPDFView = pdfView as? TrackingPDFView {
+                trackingPDFView.rebuildTrackedInkStrokes()
+            }
+
             updatePageInfo(from: pdfView, context: context)
         }
 
         if let trackingPDFView = pdfView as? TrackingPDFView {
             trackingPDFView.selectedAnnotationTool = selectedAnnotationTool
             trackingPDFView.penStyle = penStyle
+            trackingPDFView.eraserStyle = eraserStyle
             trackingPDFView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
             trackingPDFView.onDocumentModified = onDocumentModified
         }
@@ -220,17 +228,34 @@ final class TrackingPDFView: PDFView {
     var suppressNextPenDrawingClick: Binding<Bool>?
     var penStyle: AnnotationStyle = .defaultPen {
         didSet {
-            updatePenCursor()
+            updateAnnotationCursor()
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+    var eraserStyle: EraserStyle = .defaultStyle {
+        didSet {
+            updateAnnotationCursor()
             window?.invalidateCursorRects(for: self)
         }
     }
     var selectedAnnotationTool: AnnotationTool = .browse {
         didSet {
-            if selectedAnnotationTool == .pen {
-                clearSelection()
-                updatePenCursor()
-            } else {
+            if oldValue != selectedAnnotationTool {
+                suppressNextPenDrawingClick?.wrappedValue = false
+            }
+
+            if selectedAnnotationTool != .pen {
                 finishPenDrawing()
+            }
+
+            if oldValue == .eraser && selectedAnnotationTool != .eraser {
+                finishEraserUndoGroup()
+            }
+
+            if selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser {
+                clearSelection()
+                updateAnnotationCursor()
+            } else {
                 NSCursor.arrow.set()
             }
 
@@ -246,7 +271,9 @@ final class TrackingPDFView: PDFView {
     private var straightenPenTimer: Timer?
     private var hasStraightenedActivePenPath: Bool = false
     private let straightenPenDelay: TimeInterval = 0.5
-    private var annotationUndoStack: [PDFAnnotationUndoItem] = []
+    private var annotationUndoStack: [AnnotationUndoAction] = []
+    private var trackedInkStrokes: [ObjectIdentifier: TrackedInkStroke] = [:]
+    private var activeEraserUndoGroup: EraserUndoGroup?
     private weak var activeScroller: NSScroller?
 
     override func updateTrackingAreas() {
@@ -274,7 +301,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        if selectedAnnotationTool == .pen {
+        if selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser {
             return self
         }
 
@@ -298,29 +325,31 @@ final class TrackingPDFView: PDFView {
 
         if selectedAnnotationTool == .pen {
             addCursorRect(bounds, cursor: makePenCursor())
+        } else if selectedAnnotationTool == .eraser {
+            addCursorRect(bounds, cursor: makeEraserCursor())
         }
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen else {
+        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
             super.cursorUpdate(with: event)
             return
         }
 
-        updatePenCursor()
+        updateAnnotationCursor()
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen else {
+        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
             super.mouseEntered(with: event)
             return
         }
 
-        updatePenCursor()
+        updateAnnotationCursor()
     }
 
     override func mouseExited(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen else {
+        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
             super.mouseExited(with: event)
             return
         }
@@ -329,22 +358,22 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen else {
+        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
             super.mouseMoved(with: event)
             return
         }
 
-        updatePenCursor()
+        updateAnnotationCursor()
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen else {
+        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
             super.mouseDown(with: event)
             return
         }
 
         clearSelection()
-        updatePenCursor()
+        updateAnnotationCursor()
 
         if suppressNextPenDrawingClick?.wrappedValue == true {
             suppressNextPenDrawingClick?.wrappedValue = false
@@ -357,32 +386,41 @@ final class TrackingPDFView: PDFView {
             return
         }
 
-        startPenDrawing(with: event)
+        if selectedAnnotationTool == .pen {
+            startPenDrawing(with: event)
+        } else {
+            beginEraserUndoGroup()
+            eraseInkStrokes(with: event)
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen else {
+        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
             super.mouseDragged(with: event)
             return
         }
 
-        updatePenCursor()
+        updateAnnotationCursor()
 
         if let activeScroller = activeScroller {
             activeScroller.mouseDragged(with: event)
             return
         }
 
-        continuePenDrawing(with: event)
+        if selectedAnnotationTool == .pen {
+            continuePenDrawing(with: event)
+        } else {
+            eraseInkStrokes(with: event)
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen else {
+        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
             super.mouseUp(with: event)
             return
         }
 
-        updatePenCursor()
+        updateAnnotationCursor()
 
         if let activeScroller = activeScroller {
             activeScroller.mouseUp(with: event)
@@ -390,12 +428,17 @@ final class TrackingPDFView: PDFView {
             return
         }
 
-        continuePenDrawing(with: event)
-        finishPenDrawing()
+        if selectedAnnotationTool == .pen {
+            continuePenDrawing(with: event)
+            finishPenDrawing()
+        } else {
+            eraseInkStrokes(with: event)
+            finishEraserUndoGroup()
+        }
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen else {
+        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
             super.scrollWheel(with: event)
             return
         }
@@ -405,7 +448,7 @@ final class TrackingPDFView: PDFView {
         } else {
             super.scrollWheel(with: event)
         }
-        updatePenCursor()
+        updateAnnotationCursor()
     }
 
     override func keyDown(with event: NSEvent) {
@@ -493,11 +536,18 @@ final class TrackingPDFView: PDFView {
         activeScroller = nil
         if let activePenPage = activePenPage,
            let activePenAnnotation = activePenAnnotation {
+            trackedInkStrokes[ObjectIdentifier(activePenAnnotation)] = TrackedInkStroke(
+                page: activePenPage,
+                annotation: activePenAnnotation,
+                points: activePenPoints,
+                color: penStyle.color,
+                lineWidth: penStyle.lineWidth
+            )
             annotationUndoStack.append(
-                PDFAnnotationUndoItem(
+                .addedStroke(PDFAnnotationUndoItem(
                     page: activePenPage,
                     annotation: activePenAnnotation
-                )
+                ))
             )
         }
         activePenAnnotation = nil
@@ -516,31 +566,382 @@ final class TrackingPDFView: PDFView {
             page.removeAnnotation(activePenAnnotation)
         }
 
+        let annotation = makeInkAnnotation(
+            page: page,
+            points: activePenPoints,
+            color: penStyle.color,
+            lineWidth: penStyle.lineWidth
+        )
+        page.addAnnotation(annotation)
+        activePenAnnotation = annotation
+    }
+
+    private func makeInkAnnotation(
+        page: PDFPage,
+        points: [CGPoint],
+        color: NSColor,
+        lineWidth: CGFloat
+    ) -> PDFAnnotation {
         let annotation = PDFAnnotation(
             bounds: page.bounds(for: displayBox),
             forType: .ink,
             withProperties: nil
         )
-        annotation.color = penStyle.color
+        annotation.color = color
 
         let border = PDFBorder()
-        border.lineWidth = penStyle.lineWidth
+        border.lineWidth = lineWidth
         annotation.border = border
 
         let path = NSBezierPath()
-        path.lineWidth = penStyle.lineWidth
+        path.lineWidth = lineWidth
 
-        if let firstPoint = activePenPoints.first {
+        if let firstPoint = points.first {
             path.move(to: firstPoint)
 
-            for point in activePenPoints.dropFirst() {
+            for point in points.dropFirst() {
                 path.line(to: point)
             }
         }
 
         annotation.add(path)
-        page.addAnnotation(annotation)
-        activePenAnnotation = annotation
+        annotation.contents = serializedInkStroke(points: points, lineWidth: lineWidth)
+        return annotation
+    }
+
+    func rebuildTrackedInkStrokes() {
+        trackedInkStrokes = [:]
+
+        guard let document = document else {
+            return
+        }
+
+        for pageIndex in 0..<document.pageCount {
+            guard let page = document.page(at: pageIndex) else {
+                continue
+            }
+
+            for annotation in page.annotations {
+                guard let stroke = trackedInkStroke(from: annotation, page: page) else {
+                    continue
+                }
+
+                trackedInkStrokes[ObjectIdentifier(annotation)] = stroke
+            }
+        }
+    }
+
+    private func trackedInkStroke(from annotation: PDFAnnotation, page: PDFPage) -> TrackedInkStroke? {
+        guard let contents = annotation.contents,
+              let parsed = parseSerializedInkStroke(contents) else {
+            return nil
+        }
+
+        return TrackedInkStroke(
+            page: page,
+            annotation: annotation,
+            points: parsed.points,
+            color: annotation.color,
+            lineWidth: parsed.lineWidth
+        )
+    }
+
+    private func serializedInkStroke(points: [CGPoint], lineWidth: CGFloat) -> String {
+        let pointsString = points
+            .map { "\($0.x),\($0.y)" }
+            .joined(separator: ";")
+
+        return "SimplePDFReaderInk|\(lineWidth)|\(pointsString)"
+    }
+
+    private func parseSerializedInkStroke(_ contents: String) -> (lineWidth: CGFloat, points: [CGPoint])? {
+        let parts = contents.split(separator: "|", omittingEmptySubsequences: false)
+
+        guard parts.count == 3,
+              parts[0] == "SimplePDFReaderInk",
+              let lineWidth = Double(parts[1]) else {
+            return nil
+        }
+
+        let points = parts[2].split(separator: ";").compactMap { pair -> CGPoint? in
+            let coordinates = pair.split(separator: ",")
+
+            guard coordinates.count == 2,
+                  let x = Double(coordinates[0]),
+                  let y = Double(coordinates[1]) else {
+                return nil
+            }
+
+            return CGPoint(x: x, y: y)
+        }
+
+        guard !points.isEmpty else {
+            return nil
+        }
+
+        return (CGFloat(lineWidth), points)
+    }
+
+    private func eraseInkStrokes(with event: NSEvent) {
+        guard let eraserLocation = drawingLocation(for: event) else {
+            return
+        }
+
+        window?.makeFirstResponder(self)
+
+        switch eraserStyle.mode {
+        case .wholeStroke:
+            eraseWholeInkStrokes(on: eraserLocation.page, at: eraserLocation.point)
+
+        case .partial:
+            erasePartialInkStrokes(on: eraserLocation.page, at: eraserLocation.point)
+        }
+    }
+
+    private func eraseWholeInkStrokes(on page: PDFPage, at point: CGPoint) {
+        let matchingStrokes = trackedInkStrokes.values.filter { stroke in
+            stroke.page === page && strokeIntersectsEraser(stroke, at: point)
+        }
+
+        guard !matchingStrokes.isEmpty else {
+            return
+        }
+
+        recordEraserUndo(removedStrokes: matchingStrokes, addedStrokes: [])
+
+        for stroke in matchingStrokes {
+            page.removeAnnotation(stroke.annotation)
+            trackedInkStrokes.removeValue(forKey: ObjectIdentifier(stroke.annotation))
+        }
+
+        onDocumentModified?()
+    }
+
+    private func erasePartialInkStrokes(on page: PDFPage, at point: CGPoint) {
+        let matchingStrokes = trackedInkStrokes.values.filter { stroke in
+            stroke.page === page && strokeIntersectsEraser(stroke, at: point)
+        }
+
+        guard !matchingStrokes.isEmpty else {
+            return
+        }
+
+        for stroke in matchingStrokes {
+            page.removeAnnotation(stroke.annotation)
+            trackedInkStrokes.removeValue(forKey: ObjectIdentifier(stroke.annotation))
+
+            let remainingSegments = remainingInkSegments(afterErasing: stroke, at: point)
+            var addedStrokes: [TrackedInkStroke] = []
+
+            for segment in remainingSegments where segment.count >= 2 {
+                let annotation = makeInkAnnotation(
+                    page: page,
+                    points: segment,
+                    color: stroke.color,
+                    lineWidth: stroke.lineWidth
+                )
+                page.addAnnotation(annotation)
+                let addedStroke = TrackedInkStroke(
+                    page: page,
+                    annotation: annotation,
+                    points: segment,
+                    color: stroke.color,
+                    lineWidth: stroke.lineWidth
+                )
+                trackedInkStrokes[ObjectIdentifier(annotation)] = addedStroke
+                addedStrokes.append(addedStroke)
+            }
+
+            recordEraserUndo(
+                removedStrokes: [stroke],
+                addedStrokes: addedStrokes
+            )
+        }
+
+        onDocumentModified?()
+    }
+
+    private func beginEraserUndoGroup() {
+        activeEraserUndoGroup = EraserUndoGroup()
+    }
+
+    private func finishEraserUndoGroup() {
+        guard let group = activeEraserUndoGroup else {
+            return
+        }
+
+        activeEraserUndoGroup = nil
+
+        guard !group.removedStrokes.isEmpty || !group.addedStrokes.isEmpty else {
+            return
+        }
+
+        annotationUndoStack.append(.erasedStrokes(
+            removedStrokes: group.removedStrokes,
+            addedStrokes: group.addedStrokes
+        ))
+    }
+
+    private func recordEraserUndo(removedStrokes: [TrackedInkStroke], addedStrokes: [TrackedInkStroke]) {
+        if activeEraserUndoGroup == nil {
+            beginEraserUndoGroup()
+        }
+
+        activeEraserUndoGroup?.record(removedStrokes: removedStrokes, addedStrokes: addedStrokes)
+    }
+
+    private func strokeIntersectsEraser(_ stroke: TrackedInkStroke, at point: CGPoint) -> Bool {
+        guard stroke.points.count >= 2 else {
+            return stroke.points.contains { distance(from: $0, to: point) <= eraserHitRadius(for: stroke) }
+        }
+
+        let hitRadius = eraserHitRadius(for: stroke)
+
+        for index in 0..<(stroke.points.count - 1) {
+            if distance(from: point, toSegmentStart: stroke.points[index], end: stroke.points[index + 1]) <= hitRadius {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private func remainingInkSegments(afterErasing stroke: TrackedInkStroke, at point: CGPoint) -> [[CGPoint]] {
+        let hitRadius = eraserHitRadius(for: stroke)
+
+        guard stroke.points.count >= 2 else {
+            return []
+        }
+
+        var segments: [[CGPoint]] = []
+        var currentSegment: [CGPoint] = [stroke.points[0]]
+
+        for index in 0..<(stroke.points.count - 1) {
+            let start = stroke.points[index]
+            let end = stroke.points[index + 1]
+            let keptPieces = keptPiecesForSegment(
+                start: start,
+                end: end,
+                eraserPoint: point,
+                hitRadius: hitRadius
+            )
+
+            if keptPieces.isEmpty {
+                if currentSegment.count >= 2 {
+                    segments.append(currentSegment)
+                }
+                currentSegment = []
+                continue
+            }
+
+            for piece in keptPieces {
+                if currentSegment.isEmpty {
+                    currentSegment = [piece.start, piece.end]
+                } else if distance(from: currentSegment.last ?? piece.start, to: piece.start) <= 0.01 {
+                    currentSegment.append(piece.end)
+                } else {
+                    if currentSegment.count >= 2 {
+                        segments.append(currentSegment)
+                    }
+                    currentSegment = [piece.start, piece.end]
+                }
+            }
+        }
+
+        if currentSegment.count >= 2 {
+            segments.append(currentSegment)
+        }
+
+        return segments
+    }
+
+    private func keptPiecesForSegment(
+        start: CGPoint,
+        end: CGPoint,
+        eraserPoint: CGPoint,
+        hitRadius: CGFloat
+    ) -> [(start: CGPoint, end: CGPoint)] {
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let lengthSquared = dx * dx + dy * dy
+
+        guard lengthSquared > 0 else {
+            return distance(from: start, to: eraserPoint) <= hitRadius ? [] : [(start: start, end: end)]
+        }
+
+        let fx = start.x - eraserPoint.x
+        let fy = start.y - eraserPoint.y
+        let a = lengthSquared
+        let b = 2 * (fx * dx + fy * dy)
+        let c = fx * fx + fy * fy - hitRadius * hitRadius
+        let discriminant = b * b - 4 * a * c
+        let startInside = distance(from: start, to: eraserPoint) <= hitRadius
+        let endInside = distance(from: end, to: eraserPoint) <= hitRadius
+
+        guard discriminant >= 0 else {
+            return startInside || endInside ? [] : [(start: start, end: end)]
+        }
+
+        let sqrtDiscriminant = sqrt(discriminant)
+        let intersections = [
+            (-b - sqrtDiscriminant) / (2 * a),
+            (-b + sqrtDiscriminant) / (2 * a)
+        ]
+        .filter { $0 > 0 && $0 < 1 }
+        .sorted()
+
+        if intersections.isEmpty {
+            return startInside || endInside ? [] : [(start: start, end: end)]
+        }
+
+        func point(at t: CGFloat) -> CGPoint {
+            CGPoint(x: start.x + dx * t, y: start.y + dy * t)
+        }
+
+        if intersections.count == 1 {
+            let splitPoint = point(at: intersections[0])
+
+            if startInside {
+                return [(start: splitPoint, end: end)]
+            }
+
+            return [(start: start, end: splitPoint)]
+        }
+
+        let firstPoint = point(at: intersections[0])
+        let secondPoint = point(at: intersections[1])
+
+        return [
+            (start: start, end: firstPoint),
+            (start: secondPoint, end: end)
+        ]
+    }
+
+    private func eraserHitRadius(for stroke: TrackedInkStroke) -> CGFloat {
+        eraserEffectiveDiameter / 2 + min(stroke.lineWidth * 0.15, 0.25)
+    }
+
+    private func distance(from first: CGPoint, to second: CGPoint) -> CGFloat {
+        hypot(first.x - second.x, first.y - second.y)
+    }
+
+    private func distance(from point: CGPoint, toSegmentStart start: CGPoint, end: CGPoint) -> CGFloat {
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let lengthSquared = dx * dx + dy * dy
+
+        guard lengthSquared > 0 else {
+            return distance(from: point, to: start)
+        }
+
+        let projection = ((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSquared
+        let clampedProjection = min(max(projection, 0), 1)
+        let nearest = CGPoint(
+            x: start.x + clampedProjection * dx,
+            y: start.y + clampedProjection * dy
+        )
+
+        return distance(from: point, to: nearest)
     }
 
     private func schedulePenStraightening() {
@@ -577,11 +978,27 @@ final class TrackingPDFView: PDFView {
     }
 
     private func undoLastAnnotation() {
-        guard let item = annotationUndoStack.popLast() else {
+        guard let action = annotationUndoStack.popLast() else {
             return
         }
 
-        item.page.removeAnnotation(item.annotation)
+        switch action {
+        case .addedStroke(let item):
+            item.page.removeAnnotation(item.annotation)
+            trackedInkStrokes.removeValue(forKey: ObjectIdentifier(item.annotation))
+
+        case .erasedStrokes(removedStrokes: let removedStrokes, addedStrokes: let addedStrokes):
+            for stroke in addedStrokes {
+                stroke.page.removeAnnotation(stroke.annotation)
+                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(stroke.annotation))
+            }
+
+            for stroke in removedStrokes {
+                stroke.page.addAnnotation(stroke.annotation)
+                trackedInkStrokes[ObjectIdentifier(stroke.annotation)] = stroke
+            }
+        }
+
         onDocumentModified?()
     }
 
@@ -634,12 +1051,17 @@ final class TrackingPDFView: PDFView {
         return nil
     }
 
-    private func updatePenCursor() {
-        guard selectedAnnotationTool == .pen else {
-            return
-        }
+    private func updateAnnotationCursor() {
+        switch selectedAnnotationTool {
+        case .pen:
+            makePenCursor().set()
 
-        makePenCursor().set()
+        case .eraser:
+            makeEraserCursor().set()
+
+        default:
+            break
+        }
     }
 
     private func makePenCursor() -> NSCursor {
@@ -653,11 +1075,71 @@ final class TrackingPDFView: PDFView {
 
         return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
     }
+
+    private func makeEraserCursor() -> NSCursor {
+        let diameter = max(eraserEffectiveDiameter, 6)
+        let imageSize = NSSize(width: diameter + 4, height: diameter + 4)
+        let image = NSImage(size: imageSize)
+
+        image.lockFocus()
+        NSColor.black.setStroke()
+        let path = NSBezierPath(ovalIn: NSRect(x: 2, y: 2, width: diameter, height: diameter))
+        path.lineWidth = 1
+        path.stroke()
+        image.unlockFocus()
+
+        return NSCursor(
+            image: image,
+            hotSpot: NSPoint(x: imageSize.width / 2, y: imageSize.height / 2)
+        )
+    }
+
+    private var eraserEffectiveDiameter: CGFloat {
+        eraserStyle.diameter * 1.2
+    }
 }
 
 private struct PDFAnnotationUndoItem {
     let page: PDFPage
     let annotation: PDFAnnotation
+}
+
+private enum AnnotationUndoAction {
+    case addedStroke(PDFAnnotationUndoItem)
+    case erasedStrokes(removedStrokes: [TrackedInkStroke], addedStrokes: [TrackedInkStroke])
+}
+
+private final class EraserUndoGroup {
+    private(set) var removedStrokes: [TrackedInkStroke] = []
+    private(set) var addedStrokes: [TrackedInkStroke] = []
+
+    func record(removedStrokes: [TrackedInkStroke], addedStrokes: [TrackedInkStroke]) {
+        for stroke in removedStrokes {
+            let strokeID = ObjectIdentifier(stroke.annotation)
+
+            if let addedIndex = self.addedStrokes.firstIndex(where: { ObjectIdentifier($0.annotation) == strokeID }) {
+                self.addedStrokes.remove(at: addedIndex)
+            } else if !self.removedStrokes.contains(where: { ObjectIdentifier($0.annotation) == strokeID }) {
+                self.removedStrokes.append(stroke)
+            }
+        }
+
+        for stroke in addedStrokes {
+            let strokeID = ObjectIdentifier(stroke.annotation)
+
+            if !self.addedStrokes.contains(where: { ObjectIdentifier($0.annotation) == strokeID }) {
+                self.addedStrokes.append(stroke)
+            }
+        }
+    }
+}
+
+private struct TrackedInkStroke {
+    let page: PDFPage
+    let annotation: PDFAnnotation
+    let points: [CGPoint]
+    let color: NSColor
+    let lineWidth: CGFloat
 }
 
 struct ZoomCommand {
