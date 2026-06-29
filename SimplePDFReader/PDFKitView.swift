@@ -18,6 +18,7 @@ struct PDFKitView: NSViewRepresentable {
 
     let selectedAnnotationTool: AnnotationTool
     let penStyle: AnnotationStyle
+    let penMode: PenMode
     let eraserStyle: EraserStyle
     let onDocumentModified: () -> Void
     let onPageChanged: (Int, Int) -> Void
@@ -32,6 +33,7 @@ struct PDFKitView: NSViewRepresentable {
         pdfView.document = document
         pdfView.selectedAnnotationTool = selectedAnnotationTool
         pdfView.penStyle = penStyle
+        pdfView.penMode = penMode
         pdfView.eraserStyle = eraserStyle
         pdfView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
         pdfView.onDocumentModified = onDocumentModified
@@ -83,6 +85,7 @@ struct PDFKitView: NSViewRepresentable {
         if let trackingPDFView = pdfView as? TrackingPDFView {
             trackingPDFView.selectedAnnotationTool = selectedAnnotationTool
             trackingPDFView.penStyle = penStyle
+            trackingPDFView.penMode = penMode
             trackingPDFView.eraserStyle = eraserStyle
             trackingPDFView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
             trackingPDFView.onDocumentModified = onDocumentModified
@@ -232,6 +235,14 @@ final class TrackingPDFView: PDFView {
             window?.invalidateCursorRects(for: self)
         }
     }
+    var penMode: PenMode = .freehand {
+        didSet {
+            if oldValue != penMode {
+                finishPenDrawing()
+                clearSelection()
+            }
+        }
+    }
     var eraserStyle: EraserStyle = .defaultStyle {
         didSet {
             updateAnnotationCursor()
@@ -270,7 +281,9 @@ final class TrackingPDFView: PDFView {
     private var penTrackingArea: NSTrackingArea?
     private var straightenPenTimer: Timer?
     private var hasStraightenedActivePenPath: Bool = false
+    private var hasStandardizedActivePenShape: Bool = false
     private let straightenPenDelay: TimeInterval = 0.5
+    private let geometricShapeDelay: TimeInterval = 0.4
     private var annotationUndoStack: [AnnotationUndoAction] = []
     private var trackedInkStrokes: [ObjectIdentifier: TrackedInkStroke] = [:]
     private var activeEraserUndoGroup: EraserUndoGroup?
@@ -383,8 +396,10 @@ final class TrackingPDFView: PDFView {
             return
         }
 
-        if selectedAnnotationTool == .pen {
+        if selectedAnnotationTool == .pen && penMode != .textUnderline {
             startPenDrawing(with: event)
+        } else if selectedAnnotationTool == .pen {
+            super.mouseDown(with: event)
         } else {
             beginEraserUndoGroup()
             eraseInkStrokes(with: event)
@@ -403,8 +418,10 @@ final class TrackingPDFView: PDFView {
 
         updateAnnotationCursor()
 
-        if selectedAnnotationTool == .pen {
+        if selectedAnnotationTool == .pen && penMode != .textUnderline {
             continuePenDrawing(with: event)
+        } else if selectedAnnotationTool == .pen {
+            super.mouseDragged(with: event)
         } else {
             eraseInkStrokes(with: event)
         }
@@ -422,9 +439,12 @@ final class TrackingPDFView: PDFView {
 
         updateAnnotationCursor()
 
-        if selectedAnnotationTool == .pen {
+        if selectedAnnotationTool == .pen && penMode != .textUnderline {
             continuePenDrawing(with: event)
             finishPenDrawing()
+        } else if selectedAnnotationTool == .pen {
+            super.mouseUp(with: event)
+            applyUnderlineToCurrentSelection()
         } else {
             eraseInkStrokes(with: event)
             finishEraserUndoGroup()
@@ -504,9 +524,10 @@ final class TrackingPDFView: PDFView {
         activePenPage = drawingLocation.page
         activePenPoints = [drawingLocation.point]
         hasStraightenedActivePenPath = false
+        hasStandardizedActivePenShape = false
         onDocumentModified?()
         refreshActivePenAnnotation()
-        schedulePenStraightening()
+        scheduleActivePenPauseAction()
     }
 
     private func continuePenDrawing(with event: NSEvent) {
@@ -515,11 +536,15 @@ final class TrackingPDFView: PDFView {
             return
         }
 
+        if hasStandardizedActivePenShape {
+            return
+        }
+
         if hasStraightenedActivePenPath {
             activePenPoints[activePenPoints.count - 1] = drawingLocation.point
         } else {
             activePenPoints.append(drawingLocation.point)
-            schedulePenStraightening()
+            scheduleActivePenPauseAction()
         }
 
         refreshActivePenAnnotation()
@@ -527,6 +552,7 @@ final class TrackingPDFView: PDFView {
 
     private func finishPenDrawing() {
         cancelPenStraightening()
+
         if let activePenPage = activePenPage,
            let activePenAnnotation = activePenAnnotation {
             trackedInkStrokes[ObjectIdentifier(activePenAnnotation)] = TrackedInkStroke(
@@ -537,16 +563,260 @@ final class TrackingPDFView: PDFView {
                 lineWidth: penStyle.lineWidth
             )
             annotationUndoStack.append(
-                .addedStroke(PDFAnnotationUndoItem(
+                .addedAnnotations([PDFAnnotationUndoItem(
                     page: activePenPage,
                     annotation: activePenAnnotation
-                ))
+                )])
             )
         }
         activePenAnnotation = nil
         activePenPage = nil
         activePenPoints = []
         hasStraightenedActivePenPath = false
+        hasStandardizedActivePenShape = false
+    }
+
+    private func standardizeActivePenShapeIfNeeded() {
+        guard penMode == .geometricShape,
+              !hasStraightenedActivePenPath,
+              !hasStandardizedActivePenShape,
+              activePenAnnotation != nil,
+              let standardizedPoints = standardizedShapePoints(from: activePenPoints) else {
+            return
+        }
+
+        activePenPoints = standardizedPoints
+        hasStandardizedActivePenShape = true
+        refreshActivePenAnnotation()
+    }
+
+    private func standardizedShapePoints(from points: [CGPoint]) -> [CGPoint]? {
+        let cleanedPoints = cleanedShapePoints(points)
+
+        guard cleanedPoints.count >= 12,
+              let firstPoint = cleanedPoints.first,
+              let lastPoint = cleanedPoints.last else {
+            return nil
+        }
+
+        let bounds = boundingRect(for: cleanedPoints)
+        let minDimension = min(bounds.width, bounds.height)
+
+        guard bounds.width >= 14,
+              bounds.height >= 14,
+              distance(from: firstPoint, to: lastPoint) <= 10,
+              pathLength(of: cleanedPoints) >= (bounds.width + bounds.height) * 1.35 else {
+            return nil
+        }
+
+        let simplifiedPoints = simplifiedClosedShapePoints(
+            cleanedPoints,
+            epsilon: max(7, minDimension * 0.12)
+        )
+
+        if simplifiedPoints.count == 3 {
+            return closedPoints(simplifiedPoints)
+        }
+
+        if simplifiedPoints.count <= 5,
+           resemblesRectangle(corners: simplifiedPoints, bounds: bounds) {
+            return rectanglePoints(for: bounds)
+        }
+
+        if simplifiedPoints.count >= 5 {
+            return ellipsePoints(in: bounds)
+        }
+
+        return nil
+    }
+
+    private func cleanedShapePoints(_ points: [CGPoint]) -> [CGPoint] {
+        points.reduce(into: []) { result, point in
+            guard let previousPoint = result.last else {
+                result.append(point)
+                return
+            }
+
+            if distance(from: previousPoint, to: point) >= 1 {
+                result.append(point)
+            }
+        }
+    }
+
+    private func boundingRect(for points: [CGPoint]) -> CGRect {
+        let xs = points.map(\.x)
+        let ys = points.map(\.y)
+        let minX = xs.min() ?? 0
+        let maxX = xs.max() ?? 0
+        let minY = ys.min() ?? 0
+        let maxY = ys.max() ?? 0
+
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    private func pathLength(of points: [CGPoint]) -> CGFloat {
+        guard points.count >= 2 else {
+            return 0
+        }
+
+        return (0..<(points.count - 1)).reduce(CGFloat(0)) { length, index in
+            length + distance(from: points[index], to: points[index + 1])
+        }
+    }
+
+    private func simplifiedClosedShapePoints(_ points: [CGPoint], epsilon: CGFloat) -> [CGPoint] {
+        guard let firstPoint = points.first else {
+            return []
+        }
+
+        var closedPoints = points
+        closedPoints.append(firstPoint)
+        var simplifiedPoints = simplifyPolyline(closedPoints, epsilon: epsilon)
+
+        if let first = simplifiedPoints.first,
+           let last = simplifiedPoints.last,
+           distance(from: first, to: last) <= epsilon {
+            simplifiedPoints.removeLast()
+        }
+
+        return simplifiedPoints
+    }
+
+    private func simplifyPolyline(_ points: [CGPoint], epsilon: CGFloat) -> [CGPoint] {
+        guard points.count > 2,
+              let firstPoint = points.first,
+              let lastPoint = points.last else {
+            return points
+        }
+
+        var farthestIndex = 0
+        var farthestDistance: CGFloat = 0
+
+        for index in 1..<(points.count - 1) {
+            let pointDistance = distance(
+                from: points[index],
+                toSegmentStart: firstPoint,
+                end: lastPoint
+            )
+
+            if pointDistance > farthestDistance {
+                farthestDistance = pointDistance
+                farthestIndex = index
+            }
+        }
+
+        guard farthestDistance > epsilon else {
+            return [firstPoint, lastPoint]
+        }
+
+        let left = simplifyPolyline(Array(points[0...farthestIndex]), epsilon: epsilon)
+        let right = simplifyPolyline(Array(points[farthestIndex..<points.count]), epsilon: epsilon)
+
+        return Array(left.dropLast()) + right
+    }
+
+    private func resemblesRectangle(corners: [CGPoint], bounds: CGRect) -> Bool {
+        let expectedCorners = [
+            CGPoint(x: bounds.minX, y: bounds.minY),
+            CGPoint(x: bounds.maxX, y: bounds.minY),
+            CGPoint(x: bounds.maxX, y: bounds.maxY),
+            CGPoint(x: bounds.minX, y: bounds.maxY)
+        ]
+        let tolerance = max(10, min(bounds.width, bounds.height) * 0.28)
+
+        return corners.allSatisfy { corner in
+            expectedCorners.contains { expectedCorner in
+                distance(from: corner, to: expectedCorner) <= tolerance
+            }
+        }
+    }
+
+    private func rectanglePoints(for bounds: CGRect) -> [CGPoint] {
+        closedPoints([
+            CGPoint(x: bounds.minX, y: bounds.minY),
+            CGPoint(x: bounds.maxX, y: bounds.minY),
+            CGPoint(x: bounds.maxX, y: bounds.maxY),
+            CGPoint(x: bounds.minX, y: bounds.maxY)
+        ])
+    }
+
+    private func ellipsePoints(in bounds: CGRect) -> [CGPoint] {
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let radiusX = bounds.width / 2
+        let radiusY = bounds.height / 2
+        let segmentCount = 48
+        let points = (0..<segmentCount).map { index in
+            let angle = CGFloat(index) / CGFloat(segmentCount) * 2 * CGFloat.pi
+
+            return CGPoint(
+                x: center.x + cos(angle) * radiusX,
+                y: center.y + sin(angle) * radiusY
+            )
+        }
+
+        return closedPoints(points)
+    }
+
+    private func closedPoints(_ points: [CGPoint]) -> [CGPoint] {
+        guard let firstPoint = points.first else {
+            return points
+        }
+
+        return points + [firstPoint]
+    }
+
+    private func applyUnderlineToCurrentSelection() {
+        guard let selection = currentSelection else {
+            return
+        }
+
+        let lineSelections = selection.selectionsByLine()
+        let selectedLines = lineSelections.isEmpty ? [selection] : lineSelections
+        var addedItems: [PDFAnnotationUndoItem] = []
+
+        for lineSelection in selectedLines {
+            for page in lineSelection.pages {
+                let bounds = lineSelection.bounds(for: page).insetBy(dx: -1, dy: -1)
+
+                guard bounds.width > 0, bounds.height > 0 else {
+                    continue
+                }
+
+                let underlineY = bounds.minY + max(penStyle.lineWidth, 1)
+                let points = [
+                    CGPoint(x: bounds.minX, y: underlineY),
+                    CGPoint(x: bounds.maxX, y: underlineY)
+                ]
+                let annotation = makeInkAnnotation(
+                    page: page,
+                    points: points,
+                    color: penStyle.color,
+                    lineWidth: penStyle.lineWidth
+                )
+
+                page.addAnnotation(annotation)
+                trackedInkStrokes[ObjectIdentifier(annotation)] = TrackedInkStroke(
+                    page: page,
+                    annotation: annotation,
+                    points: points,
+                    color: penStyle.color,
+                    lineWidth: penStyle.lineWidth
+                )
+                addedItems.append(PDFAnnotationUndoItem(
+                    page: page,
+                    annotation: annotation
+                ))
+            }
+        }
+
+        clearSelection()
+
+        guard !addedItems.isEmpty else {
+            return
+        }
+
+        annotationUndoStack.append(.addedAnnotations(addedItems))
+        onDocumentModified?()
     }
 
     private func refreshActivePenAnnotation() {
@@ -950,6 +1220,33 @@ final class TrackingPDFView: PDFView {
         straightenPenTimer = timer
     }
 
+    private func schedulePenShapeStandardization() {
+        cancelPenStraightening()
+
+        let timer = Timer(
+            timeInterval: geometricShapeDelay,
+            repeats: false
+        ) { [weak self] _ in
+            self?.straightenPenTimer = nil
+            self?.standardizeActivePenShapeIfNeeded()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        straightenPenTimer = timer
+    }
+
+    private func scheduleActivePenPauseAction() {
+        switch penMode {
+        case .freehand:
+            schedulePenStraightening()
+
+        case .geometricShape:
+            schedulePenShapeStandardization()
+
+        case .textUnderline:
+            cancelPenStraightening()
+        }
+    }
+
     private func cancelPenStraightening() {
         straightenPenTimer?.invalidate()
         straightenPenTimer = nil
@@ -958,7 +1255,8 @@ final class TrackingPDFView: PDFView {
     private func straightenActivePenPath() {
         straightenPenTimer = nil
 
-        guard !hasStraightenedActivePenPath,
+        guard penMode == .freehand,
+              !hasStraightenedActivePenPath,
               activePenPoints.count >= 2,
               let firstPoint = activePenPoints.first,
               let lastPoint = activePenPoints.last else {
@@ -976,9 +1274,11 @@ final class TrackingPDFView: PDFView {
         }
 
         switch action {
-        case .addedStroke(let item):
-            item.page.removeAnnotation(item.annotation)
-            trackedInkStrokes.removeValue(forKey: ObjectIdentifier(item.annotation))
+        case .addedAnnotations(let items):
+            for item in items {
+                item.page.removeAnnotation(item.annotation)
+                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(item.annotation))
+            }
 
         case .erasedStrokes(removedStrokes: let removedStrokes, addedStrokes: let addedStrokes):
             for stroke in addedStrokes {
@@ -1058,7 +1358,7 @@ final class TrackingPDFView: PDFView {
     }
 
     private func makePenCursor() -> NSCursor {
-        let size = NSSize(width: 4, height: 4)
+        let size = NSSize(width: 4.8, height: 4.8)
         let image = NSImage(size: size)
 
         image.lockFocus()
@@ -1098,7 +1398,7 @@ private struct PDFAnnotationUndoItem {
 }
 
 private enum AnnotationUndoAction {
-    case addedStroke(PDFAnnotationUndoItem)
+    case addedAnnotations([PDFAnnotationUndoItem])
     case erasedStrokes(removedStrokes: [TrackedInkStroke], addedStrokes: [TrackedInkStroke])
 }
 

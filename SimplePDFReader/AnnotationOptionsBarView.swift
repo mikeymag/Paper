@@ -14,6 +14,7 @@ struct AnnotationOptionsBarView: View {
     @Binding var penLineWidths: [CGFloat]
     @Binding var selectedPenColorIndex: Int
     @Binding var selectedPenLineWidthIndex: Int
+    @Binding var selectedPenMode: PenMode
     @Binding var eraserStyle: EraserStyle
     @Binding var eraserDiameters: [CGFloat]
     @Binding var selectedEraserDiameterIndex: Int
@@ -78,7 +79,7 @@ struct AnnotationOptionsBarView: View {
     }
 
     private var penOptionsView: some View {
-        HStack(spacing: 14.4) {
+        HStack(spacing: 12.2) {
             ForEach(penColorSlots.indices, id: \.self) { index in
                 colorDot(index: index)
             }
@@ -86,12 +87,23 @@ struct AnnotationOptionsBarView: View {
             Rectangle()
                 .fill(Color.primary.opacity(0.22))
                 .frame(width: 1.2, height: 28.8)
-                .padding(.horizontal, 2.4)
+                .padding(.horizontal, 2.0)
 
-            HStack(spacing: 11.5) {
+            HStack(spacing: 5.85) {
                 ForEach(0..<3, id: \.self) { index in
                     lineWidthDot(index: index)
                 }
+            }
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.22))
+                .frame(width: 1.2, height: 28.8)
+                .padding(.horizontal, 2.0)
+
+            HStack(spacing: 8.5) {
+                penModeButton(.freehand)
+                penModeButton(.textUnderline)
+                penModeButton(.geometricShape)
             }
         }
     }
@@ -107,7 +119,7 @@ struct AnnotationOptionsBarView: View {
         } label: {
             Circle()
                 .stroke(
-                    Color.primary.opacity(selectedEraserDiameterIndex == index ? 0.82 : 0.38),
+                    Color.primary.opacity(selectedEraserDiameterIndex == index ? 0.82 : 0.48),
                     lineWidth: selectedEraserDiameterIndex == index ? 1.8 : 0.8
                 )
                 .frame(
@@ -366,6 +378,35 @@ struct AnnotationOptionsBarView: View {
         return [CGFloat(8), 13.5, 19][rank]
     }
 
+    private func penModeButton(_ mode: PenMode) -> some View {
+        Button {
+            selectedPenMode = mode
+            onSettingsChanged()
+        } label: {
+            PenModeIconView(
+                mode: mode,
+                isSelected: selectedPenMode == mode
+            )
+            .frame(width: 28.8, height: 28.8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(helpText(for: mode))
+    }
+
+    private func helpText(for mode: PenMode) -> String {
+        switch mode {
+        case .freehand:
+            return "自由绘制"
+
+        case .textUnderline:
+            return "文字下划线"
+
+        case .geometricShape:
+            return "几何图形"
+        }
+    }
+
     private func interpolate(value: CGFloat, from input: ClosedRange<CGFloat>, to output: ClosedRange<CGFloat>) -> CGFloat {
         let progress = (value - input.lowerBound) / (input.upperBound - input.lowerBound)
         return output.lowerBound + progress * (output.upperBound - output.lowerBound)
@@ -401,6 +442,59 @@ struct AnnotationOptionsBarView: View {
         updatePenColor()
         suppressNextPDFClick()
         onSettingsChanged()
+    }
+}
+
+private struct PenModeIconView: View {
+    let mode: PenMode
+    let isSelected: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = min(geometry.size.width, geometry.size.height)
+            let color = isSelected ? Color.blue.opacity(0.62) : Color.primary.opacity(0.52)
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(isSelected ? Color.blue.opacity(0.10) : Color.clear)
+
+                if mode == .freehand {
+                    Path { path in
+                        path.move(to: CGPoint(x: size * 0.16, y: size * 0.56))
+                        path.addCurve(
+                            to: CGPoint(x: size * 0.82, y: size * 0.44),
+                            control1: CGPoint(x: size * 0.32, y: size * 0.30),
+                            control2: CGPoint(x: size * 0.58, y: size * 0.70)
+                        )
+                    }
+                    .stroke(
+                        color,
+                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+                    )
+                } else if mode == .textUnderline {
+                    Text("a")
+                        .font(.system(size: size * 0.58, weight: .semibold, design: .serif))
+                        .foregroundColor(color)
+                        .position(x: size * 0.50, y: size * 0.42)
+
+                    Path { path in
+                        path.move(to: CGPoint(x: size * 0.24, y: size * 0.74))
+                        path.addLine(to: CGPoint(x: size * 0.76, y: size * 0.74))
+                    }
+                    .stroke(color, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                } else {
+                    RoundedRectangle(cornerRadius: size * 0.08)
+                        .stroke(color, lineWidth: 1.7)
+                        .frame(width: size * 0.42, height: size * 0.42)
+                        .position(x: size * 0.42, y: size * 0.58)
+
+                    Circle()
+                        .stroke(color, lineWidth: 1.7)
+                        .frame(width: size * 0.36, height: size * 0.36)
+                        .position(x: size * 0.62, y: size * 0.38)
+                }
+            }
+        }
     }
 }
 

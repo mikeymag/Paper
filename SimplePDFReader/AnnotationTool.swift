@@ -49,6 +49,12 @@ struct AnnotationStyle {
     ]
 }
 
+enum PenMode {
+    case freehand
+    case textUnderline
+    case geometricShape
+}
+
 enum EraserMode {
     case wholeStroke
     case partial
@@ -72,6 +78,7 @@ struct AnnotationSettings {
     var eraserDiameters: [CGFloat]
     var selectedPenColorIndex: Int
     var selectedPenLineWidthIndex: Int
+    var penMode: PenMode
     var selectedEraserDiameterIndex: Int
     var eraserMode: EraserMode
 
@@ -130,6 +137,7 @@ struct AnnotationSettings {
         eraserDiameters: EraserStyle.defaultDiameters,
         selectedPenColorIndex: 0,
         selectedPenLineWidthIndex: 0,
+        penMode: .freehand,
         selectedEraserDiameterIndex: 0,
         eraserMode: .wholeStroke
     )
@@ -157,6 +165,7 @@ struct AnnotationSettingsStore {
         let eraserDiameters = (dictionary["eraserDiameters"] as? [Any])?.compactMap {
             Self.cgFloat(from: $0)
         }
+        let penMode = Self.penMode(from: dictionary["penMode"] as? String)
         let eraserMode = Self.eraserMode(from: dictionary["eraserMode"] as? String)
 
         let settings = AnnotationSettings(
@@ -165,6 +174,7 @@ struct AnnotationSettingsStore {
             eraserDiameters: eraserDiameters?.prefix(3).map { Self.clampedEraserDiameter($0) } ?? EraserStyle.defaultDiameters,
             selectedPenColorIndex: dictionary["selectedPenColorIndex"] as? Int ?? 0,
             selectedPenLineWidthIndex: dictionary["selectedPenLineWidthIndex"] as? Int ?? 0,
+            penMode: penMode,
             selectedEraserDiameterIndex: dictionary["selectedEraserDiameterIndex"] as? Int ?? 0,
             eraserMode: eraserMode
         )
@@ -175,6 +185,7 @@ struct AnnotationSettingsStore {
             eraserDiameters: settings.eraserDiameters.count == 3 ? settings.eraserDiameters : EraserStyle.defaultDiameters,
             selectedPenColorIndex: settings.clampedSelectedPenColorIndex,
             selectedPenLineWidthIndex: settings.clampedSelectedPenLineWidthIndex,
+            penMode: settings.penMode,
             selectedEraserDiameterIndex: settings.clampedSelectedEraserDiameterIndex,
             eraserMode: settings.eraserMode
         )
@@ -185,6 +196,7 @@ struct AnnotationSettingsStore {
         penLineWidths: [CGFloat],
         selectedPenColorIndex: Int,
         selectedPenLineWidthIndex: Int,
+        penMode: PenMode,
         eraserDiameters: [CGFloat],
         selectedEraserDiameterIndex: Int,
         eraserMode: EraserMode
@@ -195,6 +207,7 @@ struct AnnotationSettingsStore {
             eraserDiameters: eraserDiameters.count == 3 ? eraserDiameters.map { Self.clampedEraserDiameter($0) } : EraserStyle.defaultDiameters,
             selectedPenColorIndex: selectedPenColorIndex,
             selectedPenLineWidthIndex: selectedPenLineWidthIndex,
+            penMode: penMode,
             selectedEraserDiameterIndex: selectedEraserDiameterIndex,
             eraserMode: eraserMode
         )
@@ -205,6 +218,7 @@ struct AnnotationSettingsStore {
             "eraserDiameters": settings.eraserDiameters.map { Double($0) },
             "selectedPenColorIndex": settings.clampedSelectedPenColorIndex,
             "selectedPenLineWidthIndex": settings.clampedSelectedPenLineWidthIndex,
+            "penMode": Self.string(from: settings.penMode),
             "selectedEraserDiameterIndex": settings.clampedSelectedEraserDiameterIndex,
             "eraserMode": Self.string(from: settings.eraserMode)
         ]
@@ -231,6 +245,32 @@ struct AnnotationSettingsStore {
 
     private static func eraserMode(from string: String?) -> EraserMode {
         string == "partial" ? .partial : .wholeStroke
+    }
+
+    private static func penMode(from string: String?) -> PenMode {
+        switch string {
+        case "textUnderline":
+            return .textUnderline
+
+        case "geometricShape":
+            return .geometricShape
+
+        default:
+            return .freehand
+        }
+    }
+
+    private static func string(from penMode: PenMode) -> String {
+        switch penMode {
+        case .freehand:
+            return "freehand"
+
+        case .textUnderline:
+            return "textUnderline"
+
+        case .geometricShape:
+            return "geometricShape"
+        }
     }
 
     private static func string(from eraserMode: EraserMode) -> String {
