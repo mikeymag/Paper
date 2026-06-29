@@ -243,6 +243,9 @@ final class TrackingPDFView: PDFView {
             if oldValue != penMode {
                 finishPenDrawing()
                 finishActiveGeometricRectangleEditing()
+                finishActiveGeometricTriangleEditing()
+                finishActiveGeometricEllipseEditing()
+                finishActiveGeometricArrowEditing()
                 clearSelection()
             }
         }
@@ -258,11 +261,15 @@ final class TrackingPDFView: PDFView {
         didSet {
             if oldValue != selectedAnnotationTool {
                 suppressNextPenDrawingClick?.wrappedValue = false
+                clearAnnotationSelection()
             }
 
             if selectedAnnotationTool != .pen {
                 finishPenDrawing()
                 finishActiveGeometricRectangleEditing()
+                finishActiveGeometricTriangleEditing()
+                finishActiveGeometricEllipseEditing()
+                finishActiveGeometricArrowEditing()
             }
 
             if oldValue == .eraser && selectedAnnotationTool != .eraser {
@@ -295,6 +302,20 @@ final class TrackingPDFView: PDFView {
     private var activeEraserUndoGroup: EraserUndoGroup?
     private var activeGeometricRectangle: EditableGeometricRectangle?
     private var activeGeometricInteraction: GeometricRectangleInteraction?
+    private var activeGeometricTriangle: EditableGeometricTriangle?
+    private var activeTriangleInteraction: GeometricTriangleInteraction?
+    private var activeGeometricEllipse: EditableGeometricEllipse?
+    private var activeEllipseInteraction: GeometricEllipseInteraction?
+    private var activeGeometricArrow: EditableGeometricArrow?
+    private var activeArrowInteraction: GeometricArrowInteraction?
+    private var browseSelectionStart: (page: PDFPage, point: CGPoint)?
+    private var browseSelectionAnnotation: PDFAnnotation?
+    private var selectedAnnotationStrokes: [TrackedInkStroke] = []
+    private var selectedAnnotationOutlines: [PDFAnnotation] = []
+
+    private func newAnnotationID() -> String {
+        UUID().uuidString
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -388,6 +409,10 @@ final class TrackingPDFView: PDFView {
 
     override func mouseDown(with event: NSEvent) {
         guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
+            if handleBrowseMouseDown(with: event) {
+                return
+            }
+
             super.mouseDown(with: event)
             return
         }
@@ -418,6 +443,10 @@ final class TrackingPDFView: PDFView {
 
     override func mouseDragged(with event: NSEvent) {
         guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
+            if handleBrowseMouseDragged(with: event) {
+                return
+            }
+
             super.mouseDragged(with: event)
             return
         }
@@ -441,6 +470,10 @@ final class TrackingPDFView: PDFView {
 
     override func mouseUp(with event: NSEvent) {
         guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
+            if handleBrowseMouseUp(with: event) {
+                return
+            }
+
             super.mouseUp(with: event)
             return
         }
@@ -483,6 +516,13 @@ final class TrackingPDFView: PDFView {
         if event.modifierFlags.contains(.command),
            event.charactersIgnoringModifiers?.lowercased() == "z" {
             undoLastAnnotation()
+            return
+        }
+
+        if selectedAnnotationTool == .browse,
+           (event.keyCode == 51 || event.keyCode == 117),
+           !selectedAnnotationStrokes.isEmpty {
+            deleteSelectedAnnotations()
             return
         }
 
@@ -544,13 +584,232 @@ final class TrackingPDFView: PDFView {
         scheduleActivePenPauseAction()
     }
 
-    private func handleGeometricMouseDown(with event: NSEvent) {
-        guard selectedGeometricShape == .rectangle,
+    private func handleBrowseMouseDown(with event: NSEvent) -> Bool {
+        guard selectedAnnotationTool == .browse,
               let drawingLocation = drawingLocation(for: event) else {
+            return false
+        }
+
+        window?.makeFirstResponder(self)
+
+        if !selectedAnnotationStrokes.isEmpty {
+            if deselectInnermostAnnotation(at: drawingLocation.point, on: drawingLocation.page) {
+                return true
+            }
+
+            clearAnnotationSelection()
+            return true
+        }
+
+        guard !pointIsSelectableText(drawingLocation.point, on: drawingLocation.page) else {
+            return false
+        }
+
+        clearAnnotationSelection()
+        browseSelectionStart = drawingLocation
+        refreshBrowseSelectionAnnotation(to: drawingLocation.point)
+        return true
+    }
+
+    private func handleBrowseMouseDragged(with event: NSEvent) -> Bool {
+        guard selectedAnnotationTool == .browse,
+              let start = browseSelectionStart,
+              let drawingLocation = drawingLocation(for: event),
+              drawingLocation.page === start.page else {
+            return false
+        }
+
+        refreshBrowseSelectionAnnotation(to: drawingLocation.point)
+        return true
+    }
+
+    private func handleBrowseMouseUp(with event: NSEvent) -> Bool {
+        guard selectedAnnotationTool == .browse,
+              let start = browseSelectionStart else {
+            return false
+        }
+
+        defer {
+            removeBrowseSelectionAnnotation()
+            browseSelectionStart = nil
+        }
+
+        guard let drawingLocation = drawingLocation(for: event),
+              drawingLocation.page === start.page else {
+            return true
+        }
+
+        let selectionRect = normalizedRect(from: start.point, to: drawingLocation.point)
+
+        guard selectionRect.width >= 2, selectionRect.height >= 2 else {
+            return true
+        }
+
+        selectAnnotations(containedIn: selectionRect, on: start.page)
+        return true
+    }
+
+    private func pointIsSelectableText(_ point: CGPoint, on page: PDFPage) -> Bool {
+        guard let selection = page.selectionForWord(at: point) else {
+            return false
+        }
+
+        return selection.bounds(for: page).insetBy(dx: -2, dy: -2).contains(point)
+    }
+
+    private func refreshBrowseSelectionAnnotation(to point: CGPoint) {
+        guard let start = browseSelectionStart else {
+            return
+        }
+
+        removeBrowseSelectionAnnotation()
+
+        let rect = normalizedRect(from: start.point, to: point)
+        let annotation = PDFAnnotation(
+            bounds: rect,
+            forType: .square,
+            withProperties: nil
+        )
+        annotation.color = NSColor.systemBlue
+        annotation.interiorColor = NSColor.systemBlue.withAlphaComponent(0.16)
+
+        let border = PDFBorder()
+        border.lineWidth = 1.2
+        annotation.border = border
+
+        start.page.addAnnotation(annotation)
+        browseSelectionAnnotation = annotation
+    }
+
+    private func removeBrowseSelectionAnnotation() {
+        guard let annotation = browseSelectionAnnotation else {
+            return
+        }
+
+        annotation.page?.removeAnnotation(annotation)
+        browseSelectionAnnotation = nil
+    }
+
+    private func selectAnnotations(containedIn rect: CGRect, on page: PDFPage) {
+        clearAnnotationSelection()
+
+        selectedAnnotationStrokes = trackedInkStrokes.values.filter { stroke in
+            stroke.page === page && strokeIsContainedInRect(stroke, rect)
+        }
+
+        refreshSelectedAnnotationOutlines()
+    }
+
+    private func refreshSelectedAnnotationOutlines() {
+        removeSelectedAnnotationOutlines()
+
+        selectedAnnotationOutlines = selectedAnnotationStrokes.map { stroke in
+            makeSelectionOutline(for: stroke)
+        }
+    }
+
+    private func makeSelectionOutline(for stroke: TrackedInkStroke) -> PDFAnnotation {
+        let rect = boundingRect(for: stroke.points).insetBy(dx: -max(4, stroke.lineWidth * 2), dy: -max(4, stroke.lineWidth * 2))
+        let annotation = PDFAnnotation(
+            bounds: rect,
+            forType: .square,
+            withProperties: nil
+        )
+        annotation.color = stroke.color
+        annotation.interiorColor = .clear
+
+        let border = PDFBorder()
+        border.lineWidth = 1
+        border.style = .dashed
+        annotation.border = border
+
+        stroke.page.addAnnotation(annotation)
+        return annotation
+    }
+
+    private func removeSelectedAnnotationOutlines() {
+        for outline in selectedAnnotationOutlines {
+            outline.page?.removeAnnotation(outline)
+        }
+
+        selectedAnnotationOutlines = []
+    }
+
+    private func clearAnnotationSelection() {
+        removeBrowseSelectionAnnotation()
+        removeSelectedAnnotationOutlines()
+        selectedAnnotationStrokes = []
+        browseSelectionStart = nil
+    }
+
+    private func deselectInnermostAnnotation(at point: CGPoint, on page: PDFPage) -> Bool {
+        let matches = selectedAnnotationOutlines.enumerated().filter { _, outline in
+            outline.page === page && outline.bounds.insetBy(dx: -2, dy: -2).contains(point)
+        }
+
+        guard let match = matches.min(by: { left, right in
+            let leftArea = left.element.bounds.width * left.element.bounds.height
+            let rightArea = right.element.bounds.width * right.element.bounds.height
+            return leftArea < rightArea
+        }) else {
+            return false
+        }
+
+        let deselectedStroke = selectedAnnotationStrokes[match.offset]
+        annotationUndoStack.append(.deselectedAnnotation(stroke: deselectedStroke, index: match.offset))
+
+        match.element.page?.removeAnnotation(match.element)
+        selectedAnnotationOutlines.remove(at: match.offset)
+        selectedAnnotationStrokes.remove(at: match.offset)
+        return true
+    }
+
+    private func deleteSelectedAnnotations() {
+        let strokes = selectedAnnotationStrokes
+
+        guard !strokes.isEmpty else {
+            return
+        }
+
+        clearAnnotationSelection()
+
+        for stroke in strokes {
+            stroke.page.removeAnnotation(stroke.annotation)
+            trackedInkStrokes.removeValue(forKey: ObjectIdentifier(stroke.annotation))
+        }
+
+        annotationUndoStack.append(.erasedStrokes(
+            removedStrokes: strokes,
+            addedStrokes: []
+        ))
+        onDocumentModified?()
+    }
+
+    private func handleGeometricMouseDown(with event: NSEvent) {
+        switch selectedGeometricShape {
+        case .rectangle:
+            handleRectangleMouseDown(with: event)
+
+        case .triangle:
+            handleTriangleMouseDown(with: event)
+
+        case .ellipse:
+            handleEllipseMouseDown(with: event)
+
+        case .arrow:
+            handleArrowMouseDown(with: event)
+        }
+    }
+
+    private func handleRectangleMouseDown(with event: NSEvent) {
+        guard let drawingLocation = drawingLocation(for: event) else {
             return
         }
 
         window?.makeFirstResponder(self)
+        finishActiveGeometricTriangleEditing()
+        finishActiveGeometricEllipseEditing()
+        finishActiveGeometricArrowEditing()
 
         if let rectangle = activeGeometricRectangle {
             if rectangle.page === drawingLocation.page {
@@ -569,11 +828,24 @@ final class TrackingPDFView: PDFView {
             return
         }
 
+        if let rectangle = editableRectangle(at: drawingLocation.point, on: drawingLocation.page) {
+            guard event.clickCount >= 2 else {
+                return
+            }
+
+            activeGeometricRectangle = rectangle
+            refreshGeometricRectangleHandles()
+            return
+        }
+
         let rect = normalizedRect(from: drawingLocation.point, to: drawingLocation.point)
+        let annotationID = newAnnotationID()
         let annotation = makeRectangleAnnotation(
+            page: drawingLocation.page,
             rect: rect,
             color: penStyle.color,
-            lineWidth: penStyle.lineWidth
+            lineWidth: penStyle.lineWidth,
+            annotationID: annotationID
         )
         drawingLocation.page.addAnnotation(annotation)
 
@@ -583,6 +855,7 @@ final class TrackingPDFView: PDFView {
             rect: rect,
             color: penStyle.color,
             lineWidth: penStyle.lineWidth,
+            annotationID: annotationID,
             handleAnnotations: []
         )
         activeGeometricRectangle = rectangle
@@ -592,8 +865,23 @@ final class TrackingPDFView: PDFView {
     }
 
     private func handleGeometricMouseDragged(with event: NSEvent) {
-        guard selectedGeometricShape == .rectangle,
-              let drawingLocation = drawingLocation(for: event),
+        switch selectedGeometricShape {
+        case .rectangle:
+            handleRectangleMouseDragged(with: event)
+
+        case .triangle:
+            handleTriangleMouseDragged(with: event)
+
+        case .ellipse:
+            handleEllipseMouseDragged(with: event)
+
+        case .arrow:
+            handleArrowMouseDragged(with: event)
+        }
+    }
+
+    private func handleRectangleMouseDragged(with event: NSEvent) {
+        guard let drawingLocation = drawingLocation(for: event),
               var rectangle = activeGeometricRectangle,
               drawingLocation.page === rectangle.page,
               let interaction = activeGeometricInteraction else {
@@ -620,10 +908,22 @@ final class TrackingPDFView: PDFView {
     }
 
     private func handleGeometricMouseUp(with event: NSEvent) {
-        guard selectedGeometricShape == .rectangle else {
-            return
-        }
+        switch selectedGeometricShape {
+        case .rectangle:
+            handleRectangleMouseUp(with: event)
 
+        case .triangle:
+            handleTriangleMouseUp(with: event)
+
+        case .ellipse:
+            handleEllipseMouseUp(with: event)
+
+        case .arrow:
+            handleArrowMouseUp(with: event)
+        }
+    }
+
+    private func handleRectangleMouseUp(with event: NSEvent) {
         handleGeometricMouseDragged(with: event)
 
         guard let interaction = activeGeometricInteraction,
@@ -644,7 +944,8 @@ final class TrackingPDFView: PDFView {
 
             annotationUndoStack.append(.addedAnnotations([PDFAnnotationUndoItem(
                 page: rectangle.page,
-                annotation: rectangle.annotation
+                annotation: rectangle.annotation,
+                annotationID: rectangle.annotationID
             )]))
             refreshGeometricRectangleHandles()
 
@@ -661,6 +962,450 @@ final class TrackingPDFView: PDFView {
                 newRect: rectangle.rect
             ))
             refreshGeometricRectangleHandles()
+        }
+
+        onDocumentModified?()
+    }
+
+    private func handleTriangleMouseDown(with event: NSEvent) {
+        guard let drawingLocation = drawingLocation(for: event) else {
+            return
+        }
+
+        window?.makeFirstResponder(self)
+        finishActiveGeometricRectangleEditing()
+        finishActiveGeometricEllipseEditing()
+        finishActiveGeometricArrowEditing()
+
+        if let triangle = activeGeometricTriangle {
+            if triangle.page === drawingLocation.page {
+                if let vertexIndex = triangleVertexIndex(at: drawingLocation.point, in: triangle) {
+                    activeTriangleInteraction = .resizing(vertexIndex: vertexIndex, originalPoints: triangle.points)
+                    return
+                }
+
+                if pointIsInsideTriangle(drawingLocation.point, triangle.points) {
+                    activeTriangleInteraction = .moving(startPoint: drawingLocation.point, originalPoints: triangle.points)
+                    return
+                }
+            }
+
+            finishActiveGeometricTriangleEditing()
+            return
+        }
+
+        if let triangle = editableTriangle(at: drawingLocation.point, on: drawingLocation.page) {
+            guard event.clickCount >= 2 else {
+                return
+            }
+
+            activeGeometricTriangle = triangle
+            refreshGeometricTriangleHandles()
+            return
+        }
+
+        let points = initialEquilateralTrianglePoints(center: drawingLocation.point, vertex: drawingLocation.point)
+        let annotationID = newAnnotationID()
+        let annotation = makeTriangleAnnotation(
+            page: drawingLocation.page,
+            points: points,
+            color: penStyle.color,
+            lineWidth: penStyle.lineWidth,
+            annotationID: annotationID
+        )
+        drawingLocation.page.addAnnotation(annotation)
+
+        let triangle = EditableGeometricTriangle(
+            page: drawingLocation.page,
+            annotation: annotation,
+            points: points,
+            color: penStyle.color,
+            lineWidth: penStyle.lineWidth,
+            annotationID: annotationID,
+            handleAnnotations: []
+        )
+        activeGeometricTriangle = triangle
+        activeTriangleInteraction = .drawing(center: drawingLocation.point)
+        updateTrackedTriangle(triangle)
+        onDocumentModified?()
+    }
+
+    private func handleTriangleMouseDragged(with event: NSEvent) {
+        guard let drawingLocation = drawingLocation(for: event),
+              var triangle = activeGeometricTriangle,
+              drawingLocation.page === triangle.page,
+              let interaction = activeTriangleInteraction else {
+            return
+        }
+
+        switch interaction {
+        case .drawing(let center):
+            triangle.points = initialEquilateralTrianglePoints(center: center, vertex: drawingLocation.point)
+
+        case .resizing(let vertexIndex, let originalPoints):
+            guard originalPoints.indices.contains(vertexIndex) else {
+                return
+            }
+
+            triangle.points = originalPoints
+            triangle.points[vertexIndex] = drawingLocation.point
+
+        case .moving(let startPoint, let originalPoints):
+            let offset = CGSize(
+                width: drawingLocation.point.x - startPoint.x,
+                height: drawingLocation.point.y - startPoint.y
+            )
+            triangle.points = originalPoints.map {
+                CGPoint(x: $0.x + offset.width, y: $0.y + offset.height)
+            }
+        }
+
+        activeGeometricTriangle = triangle
+        refreshGeometricTriangle()
+    }
+
+    private func handleTriangleMouseUp(with event: NSEvent) {
+        handleGeometricMouseDragged(with: event)
+
+        guard let interaction = activeTriangleInteraction,
+              let triangle = activeGeometricTriangle else {
+            return
+        }
+
+        activeTriangleInteraction = nil
+
+        switch interaction {
+        case .drawing:
+            if triangleArea(triangle.points) < 6 {
+                triangle.page.removeAnnotation(triangle.annotation)
+                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(triangle.annotation))
+                activeGeometricTriangle = nil
+                return
+            }
+
+            annotationUndoStack.append(.addedAnnotations([PDFAnnotationUndoItem(
+                page: triangle.page,
+                annotation: triangle.annotation,
+                annotationID: triangle.annotationID
+            )]))
+            refreshGeometricTriangleHandles()
+
+        case .resizing(_, let originalPoints), .moving(_, let originalPoints):
+            guard originalPoints != triangle.points else {
+                refreshGeometricTriangleHandles()
+                return
+            }
+
+            annotationUndoStack.append(.changedGeometricTriangle(
+                page: triangle.page,
+                annotation: triangle.annotation,
+                oldPoints: originalPoints,
+                newPoints: triangle.points
+            ))
+            refreshGeometricTriangleHandles()
+        }
+
+        onDocumentModified?()
+    }
+
+    private func handleEllipseMouseDown(with event: NSEvent) {
+        guard let drawingLocation = drawingLocation(for: event) else {
+            return
+        }
+
+        window?.makeFirstResponder(self)
+        finishActiveGeometricRectangleEditing()
+        finishActiveGeometricTriangleEditing()
+        finishActiveGeometricArrowEditing()
+
+        if let ellipse = activeGeometricEllipse {
+            if ellipse.page === drawingLocation.page {
+                if let handle = ellipseHandle(at: drawingLocation.point, in: ellipse) {
+                    activeEllipseInteraction = .resizing(handle: handle, originalEllipse: ellipse.geometry)
+                    return
+                }
+
+                if pointIsInsideEllipse(drawingLocation.point, ellipse.geometry) {
+                    activeEllipseInteraction = .moving(startPoint: drawingLocation.point, originalEllipse: ellipse.geometry)
+                    return
+                }
+            }
+
+            finishActiveGeometricEllipseEditing()
+            return
+        }
+
+        if let ellipse = editableEllipse(at: drawingLocation.point, on: drawingLocation.page) {
+            guard event.clickCount >= 2 else {
+                return
+            }
+
+            activeGeometricEllipse = ellipse
+            refreshGeometricEllipseHandles()
+            return
+        }
+
+        let geometry = GeometricEllipseGeometry(
+            center: drawingLocation.point,
+            radiusX: 1,
+            radiusY: 1
+        )
+        let annotationID = newAnnotationID()
+        let annotation = makeEllipseAnnotation(
+            page: drawingLocation.page,
+            geometry: geometry,
+            color: penStyle.color,
+            lineWidth: penStyle.lineWidth,
+            annotationID: annotationID
+        )
+        drawingLocation.page.addAnnotation(annotation)
+
+        let ellipse = EditableGeometricEllipse(
+            page: drawingLocation.page,
+            annotation: annotation,
+            geometry: geometry,
+            color: penStyle.color,
+            lineWidth: penStyle.lineWidth,
+            annotationID: annotationID,
+            handleAnnotations: []
+        )
+        activeGeometricEllipse = ellipse
+        activeEllipseInteraction = .drawing(center: drawingLocation.point)
+        updateTrackedEllipse(ellipse)
+        onDocumentModified?()
+    }
+
+    private func handleEllipseMouseDragged(with event: NSEvent) {
+        guard let drawingLocation = drawingLocation(for: event),
+              var ellipse = activeGeometricEllipse,
+              drawingLocation.page === ellipse.page,
+              let interaction = activeEllipseInteraction else {
+            return
+        }
+
+        switch interaction {
+        case .drawing(let center):
+            let radius = max(distance(from: center, to: drawingLocation.point), 1)
+            ellipse.geometry = GeometricEllipseGeometry(
+                center: center,
+                radiusX: radius,
+                radiusY: radius
+            )
+
+        case .resizing(let handle, let originalEllipse):
+            ellipse.geometry = resizedEllipse(
+                from: originalEllipse,
+                moving: handle,
+                to: drawingLocation.point
+            )
+
+        case .moving(let startPoint, let originalEllipse):
+            let offset = CGSize(
+                width: drawingLocation.point.x - startPoint.x,
+                height: drawingLocation.point.y - startPoint.y
+            )
+            ellipse.geometry = GeometricEllipseGeometry(
+                center: CGPoint(
+                    x: originalEllipse.center.x + offset.width,
+                    y: originalEllipse.center.y + offset.height
+                ),
+                radiusX: originalEllipse.radiusX,
+                radiusY: originalEllipse.radiusY
+            )
+        }
+
+        activeGeometricEllipse = ellipse
+        refreshGeometricEllipse()
+    }
+
+    private func handleEllipseMouseUp(with event: NSEvent) {
+        handleGeometricMouseDragged(with: event)
+
+        guard let interaction = activeEllipseInteraction,
+              let ellipse = activeGeometricEllipse else {
+            return
+        }
+
+        activeEllipseInteraction = nil
+
+        switch interaction {
+        case .drawing:
+            if ellipse.geometry.radiusX < 3 || ellipse.geometry.radiusY < 3 {
+                ellipse.page.removeAnnotation(ellipse.annotation)
+                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(ellipse.annotation))
+                activeGeometricEllipse = nil
+                return
+            }
+
+            annotationUndoStack.append(.addedAnnotations([PDFAnnotationUndoItem(
+                page: ellipse.page,
+                annotation: ellipse.annotation,
+                annotationID: ellipse.annotationID
+            )]))
+            refreshGeometricEllipseHandles()
+
+        case .resizing(_, let originalEllipse), .moving(_, let originalEllipse):
+            guard originalEllipse != ellipse.geometry else {
+                refreshGeometricEllipseHandles()
+                return
+            }
+
+            annotationUndoStack.append(.changedGeometricEllipse(
+                page: ellipse.page,
+                annotation: ellipse.annotation,
+                oldGeometry: originalEllipse,
+                newGeometry: ellipse.geometry
+            ))
+            refreshGeometricEllipseHandles()
+        }
+
+        onDocumentModified?()
+    }
+
+    private func handleArrowMouseDown(with event: NSEvent) {
+        guard let drawingLocation = drawingLocation(for: event) else {
+            return
+        }
+
+        window?.makeFirstResponder(self)
+        finishActiveGeometricRectangleEditing()
+        finishActiveGeometricTriangleEditing()
+        finishActiveGeometricEllipseEditing()
+
+        if let arrow = activeGeometricArrow {
+            if arrow.page === drawingLocation.page {
+                if let endpoint = arrowEndpoint(at: drawingLocation.point, in: arrow) {
+                    activeArrowInteraction = .resizing(endpoint: endpoint, originalPoints: arrow.points)
+                    return
+                }
+
+                if pointIsNearArrow(drawingLocation.point, arrowPoints: arrow.points, lineWidth: arrow.lineWidth) {
+                    activeArrowInteraction = .moving(startPoint: drawingLocation.point, originalPoints: arrow.points)
+                    return
+                }
+            }
+
+            finishActiveGeometricArrowEditing()
+            return
+        }
+
+        if let arrow = editableArrow(at: drawingLocation.point, on: drawingLocation.page) {
+            guard event.clickCount >= 2 else {
+                return
+            }
+
+            activeGeometricArrow = arrow
+            refreshGeometricArrowHandles()
+            return
+        }
+
+        let points = GeometricArrowPoints(start: drawingLocation.point, end: drawingLocation.point)
+        let annotationID = newAnnotationID()
+        let annotation = makeArrowAnnotation(
+            page: drawingLocation.page,
+            points: points,
+            color: penStyle.color,
+            lineWidth: penStyle.lineWidth,
+            annotationID: annotationID
+        )
+        drawingLocation.page.addAnnotation(annotation)
+
+        let arrow = EditableGeometricArrow(
+            page: drawingLocation.page,
+            annotation: annotation,
+            points: points,
+            color: penStyle.color,
+            lineWidth: penStyle.lineWidth,
+            annotationID: annotationID,
+            handleAnnotations: []
+        )
+        activeGeometricArrow = arrow
+        activeArrowInteraction = .drawing(startPoint: drawingLocation.point)
+        updateTrackedArrow(arrow)
+        onDocumentModified?()
+    }
+
+    private func handleArrowMouseDragged(with event: NSEvent) {
+        guard let drawingLocation = drawingLocation(for: event),
+              var arrow = activeGeometricArrow,
+              drawingLocation.page === arrow.page,
+              let interaction = activeArrowInteraction else {
+            return
+        }
+
+        switch interaction {
+        case .drawing(let startPoint):
+            arrow.points = GeometricArrowPoints(start: startPoint, end: drawingLocation.point)
+
+        case .resizing(let endpoint, let originalPoints):
+            switch endpoint {
+            case .start:
+                arrow.points = GeometricArrowPoints(start: drawingLocation.point, end: originalPoints.end)
+
+            case .end:
+                arrow.points = GeometricArrowPoints(start: originalPoints.start, end: drawingLocation.point)
+            }
+
+        case .moving(let startPoint, let originalPoints):
+            let offset = CGSize(
+                width: drawingLocation.point.x - startPoint.x,
+                height: drawingLocation.point.y - startPoint.y
+            )
+            arrow.points = GeometricArrowPoints(
+                start: CGPoint(
+                    x: originalPoints.start.x + offset.width,
+                    y: originalPoints.start.y + offset.height
+                ),
+                end: CGPoint(
+                    x: originalPoints.end.x + offset.width,
+                    y: originalPoints.end.y + offset.height
+                )
+            )
+        }
+
+        activeGeometricArrow = arrow
+        refreshGeometricArrow()
+    }
+
+    private func handleArrowMouseUp(with event: NSEvent) {
+        handleGeometricMouseDragged(with: event)
+
+        guard let interaction = activeArrowInteraction,
+              let arrow = activeGeometricArrow else {
+            return
+        }
+
+        activeArrowInteraction = nil
+
+        switch interaction {
+        case .drawing:
+            if distance(from: arrow.points.start, to: arrow.points.end) < 3 {
+                arrow.page.removeAnnotation(arrow.annotation)
+                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(arrow.annotation))
+                activeGeometricArrow = nil
+                return
+            }
+
+            annotationUndoStack.append(.addedAnnotations([PDFAnnotationUndoItem(
+                page: arrow.page,
+                annotation: arrow.annotation,
+                annotationID: arrow.annotationID
+            )]))
+            refreshGeometricArrowHandles()
+
+        case .resizing(_, let originalPoints), .moving(_, let originalPoints):
+            guard originalPoints != arrow.points else {
+                refreshGeometricArrowHandles()
+                return
+            }
+
+            annotationUndoStack.append(.changedGeometricArrow(
+                page: arrow.page,
+                annotation: arrow.annotation,
+                oldPoints: originalPoints,
+                newPoints: arrow.points
+            ))
+            refreshGeometricArrowHandles()
         }
 
         onDocumentModified?()
@@ -901,29 +1646,21 @@ final class TrackingPDFView: PDFView {
         return points + [firstPoint]
     }
 
-    private func makeRectangleAnnotation(rect: CGRect, color: NSColor, lineWidth: CGFloat) -> PDFAnnotation {
-        let annotation = PDFAnnotation(
-            bounds: annotationRect(for: rect),
-            forType: .square,
-            withProperties: nil
+    private func makeRectangleAnnotation(
+        page: PDFPage,
+        rect: CGRect,
+        color: NSColor,
+        lineWidth: CGFloat,
+        annotationID: String
+    ) -> PDFAnnotation {
+        let annotation = makeInkAnnotation(
+            page: page,
+            points: rectanglePoints(for: rect),
+            color: color,
+            lineWidth: lineWidth
         )
-        annotation.color = color
-        annotation.interiorColor = .clear
-
-        let border = PDFBorder()
-        border.lineWidth = lineWidth
-        annotation.border = border
-        annotation.contents = serializedInkStroke(points: rectanglePoints(for: rect), lineWidth: lineWidth)
+        annotation.contents = serializedInkStroke(points: rectanglePoints(for: rect), lineWidth: lineWidth, annotationID: annotationID)
         return annotation
-    }
-
-    private func annotationRect(for rect: CGRect) -> CGRect {
-        CGRect(
-            x: rect.minX,
-            y: rect.minY,
-            width: max(rect.width, 1),
-            height: max(rect.height, 1)
-        )
     }
 
     private func rectangleCorners(for rect: CGRect) -> [GeometricRectangleCorner: CGPoint] {
@@ -981,17 +1718,18 @@ final class TrackingPDFView: PDFView {
             return
         }
 
-        rectangle.annotation.bounds = annotationRect(for: rectangle.rect)
-        rectangle.annotation.color = rectangle.color
-        rectangle.annotation.interiorColor = .clear
+        rectangle.page.removeAnnotation(rectangle.annotation)
+        trackedInkStrokes.removeValue(forKey: ObjectIdentifier(rectangle.annotation))
 
-        let border = PDFBorder()
-        border.lineWidth = rectangle.lineWidth
-        rectangle.annotation.border = border
-        rectangle.annotation.contents = serializedInkStroke(
-            points: rectanglePoints(for: rectangle.rect),
-            lineWidth: rectangle.lineWidth
+        let annotation = makeRectangleAnnotation(
+            page: rectangle.page,
+            rect: rectangle.rect,
+            color: rectangle.color,
+            lineWidth: rectangle.lineWidth,
+            annotationID: rectangle.annotationID
         )
+        rectangle.page.addAnnotation(annotation)
+        rectangle.annotation = annotation
 
         updateTrackedRectangle(rectangle)
         activeGeometricRectangle = rectangle
@@ -1056,6 +1794,663 @@ final class TrackingPDFView: PDFView {
             color: rectangle.color,
             lineWidth: rectangle.lineWidth
         )
+    }
+
+    private func editableRectangle(at point: CGPoint, on page: PDFPage) -> EditableGeometricRectangle? {
+        for annotation in page.annotations.reversed() {
+            guard let parsed = parseSerializedInkStroke(annotation.contents ?? ""),
+                  isSerializedRectangle(points: parsed.points),
+                  pointIsNearRectangleBorder(point, rect: boundingRect(for: parsed.points), lineWidth: parsed.lineWidth) else {
+                continue
+            }
+
+            return EditableGeometricRectangle(
+                page: page,
+                annotation: annotation,
+                rect: boundingRect(for: parsed.points),
+                color: annotation.color,
+                lineWidth: parsed.lineWidth,
+                annotationID: parsed.annotationID ?? annotationID(for: annotation) ?? newAnnotationID(),
+                handleAnnotations: []
+            )
+        }
+
+        return nil
+    }
+
+    private func isSerializedRectangle(points: [CGPoint]) -> Bool {
+        guard points.count == 5,
+              let firstPoint = points.first,
+              let lastPoint = points.last,
+              distance(from: firstPoint, to: lastPoint) <= 0.01 else {
+            return false
+        }
+
+        let rect = boundingRect(for: points)
+        let expected = rectanglePoints(for: rect)
+
+        return zip(points, expected).allSatisfy { point, expectedPoint in
+            distance(from: point, to: expectedPoint) <= 0.01
+        }
+    }
+
+    private func pointIsNearRectangleBorder(_ point: CGPoint, rect: CGRect, lineWidth: CGFloat) -> Bool {
+        let tolerance = max(5, lineWidth * 2.5)
+        let outerRect = rect.insetBy(dx: -tolerance, dy: -tolerance)
+        let innerRect = rect.insetBy(dx: tolerance, dy: tolerance)
+
+        guard outerRect.contains(point) else {
+            return false
+        }
+
+        if innerRect.width <= 0 || innerRect.height <= 0 {
+            return true
+        }
+
+        return !innerRect.contains(point)
+    }
+
+    private func initialEquilateralTrianglePoints(center: CGPoint, vertex: CGPoint) -> [CGPoint] {
+        let radius = max(distance(from: center, to: vertex), 1)
+        let tipDirection: CGFloat = vertex.y < center.y ? 1 : -1
+        let tip = CGPoint(x: center.x, y: center.y + tipDirection * radius)
+        let sideOffsetX = sqrt(CGFloat(3)) * radius / 2
+        let sideY = center.y - tipDirection * radius / 2
+
+        return [
+            tip,
+            CGPoint(x: center.x + sideOffsetX, y: sideY),
+            CGPoint(x: center.x - sideOffsetX, y: sideY)
+        ]
+    }
+
+    private func makeTriangleAnnotation(
+        page: PDFPage,
+        points: [CGPoint],
+        color: NSColor,
+        lineWidth: CGFloat,
+        annotationID: String
+    ) -> PDFAnnotation {
+        let annotation = makeInkAnnotation(
+            page: page,
+            points: closedPoints(points),
+            color: color,
+            lineWidth: lineWidth
+        )
+        annotation.contents = serializedInkStroke(points: closedPoints(points), lineWidth: lineWidth, annotationID: annotationID)
+        return annotation
+    }
+
+    private func triangleVertexIndex(at point: CGPoint, in triangle: EditableGeometricTriangle) -> Int? {
+        let radius = max(6, triangle.lineWidth * 2)
+
+        return triangle.points.indices.first { index in
+            distance(from: point, to: triangle.points[index]) <= radius
+        }
+    }
+
+    private func refreshGeometricTriangle() {
+        guard var triangle = activeGeometricTriangle else {
+            return
+        }
+
+        triangle.page.removeAnnotation(triangle.annotation)
+        let annotation = makeTriangleAnnotation(
+            page: triangle.page,
+            points: triangle.points,
+            color: triangle.color,
+            lineWidth: triangle.lineWidth,
+            annotationID: triangle.annotationID
+        )
+        triangle.page.addAnnotation(annotation)
+        trackedInkStrokes.removeValue(forKey: ObjectIdentifier(triangle.annotation))
+        triangle.annotation = annotation
+
+        updateTrackedTriangle(triangle)
+        activeGeometricTriangle = triangle
+
+        if case .drawing = activeTriangleInteraction {
+            removeGeometricTriangleHandles(from: triangle)
+        } else {
+            refreshGeometricTriangleHandles()
+        }
+    }
+
+    private func refreshGeometricTriangleHandles() {
+        guard var triangle = activeGeometricTriangle else {
+            return
+        }
+
+        removeGeometricTriangleHandles(from: triangle)
+
+        let handleDiameter = max(5, triangle.lineWidth * 1.2)
+        triangle.handleAnnotations = triangle.points.map { point in
+            let handleRect = CGRect(
+                x: point.x - handleDiameter / 2,
+                y: point.y - handleDiameter / 2,
+                width: handleDiameter,
+                height: handleDiameter
+            )
+            let annotation = PDFAnnotation(
+                bounds: handleRect,
+                forType: .circle,
+                withProperties: nil
+            )
+            annotation.color = triangle.color
+            annotation.interiorColor = triangle.color
+            triangle.page.addAnnotation(annotation)
+            return annotation
+        }
+
+        activeGeometricTriangle = triangle
+    }
+
+    private func removeGeometricTriangleHandles(from triangle: EditableGeometricTriangle) {
+        for handleAnnotation in triangle.handleAnnotations {
+            triangle.page.removeAnnotation(handleAnnotation)
+        }
+    }
+
+    private func finishActiveGeometricTriangleEditing() {
+        guard let triangle = activeGeometricTriangle else {
+            return
+        }
+
+        removeGeometricTriangleHandles(from: triangle)
+        activeGeometricTriangle = nil
+        activeTriangleInteraction = nil
+    }
+
+    private func updateTrackedTriangle(_ triangle: EditableGeometricTriangle) {
+        trackedInkStrokes[ObjectIdentifier(triangle.annotation)] = TrackedInkStroke(
+            page: triangle.page,
+            annotation: triangle.annotation,
+            points: closedPoints(triangle.points),
+            color: triangle.color,
+            lineWidth: triangle.lineWidth
+        )
+    }
+
+    private func editableTriangle(at point: CGPoint, on page: PDFPage) -> EditableGeometricTriangle? {
+        for annotation in page.annotations.reversed() {
+            guard let parsed = parseSerializedInkStroke(annotation.contents ?? ""),
+                  isSerializedTriangle(points: parsed.points),
+                  pointIsNearTriangleBorder(point, points: Array(parsed.points.prefix(3)), lineWidth: parsed.lineWidth) else {
+                continue
+            }
+
+            return EditableGeometricTriangle(
+                page: page,
+                annotation: annotation,
+                points: Array(parsed.points.prefix(3)),
+                color: annotation.color,
+                lineWidth: parsed.lineWidth,
+                annotationID: parsed.annotationID ?? annotationID(for: annotation) ?? newAnnotationID(),
+                handleAnnotations: []
+            )
+        }
+
+        return nil
+    }
+
+    private func isSerializedTriangle(points: [CGPoint]) -> Bool {
+        guard points.count == 4,
+              let firstPoint = points.first,
+              let lastPoint = points.last else {
+            return false
+        }
+
+        return distance(from: firstPoint, to: lastPoint) <= 0.01
+    }
+
+    private func pointIsNearTriangleBorder(_ point: CGPoint, points: [CGPoint], lineWidth: CGFloat) -> Bool {
+        guard points.count == 3 else {
+            return false
+        }
+
+        let tolerance = max(5, lineWidth * 2.5)
+        let closed = closedPoints(points)
+
+        return (0..<3).contains { index in
+            distance(from: point, toSegmentStart: closed[index], end: closed[index + 1]) <= tolerance
+        }
+    }
+
+    private func annotationMatchingSerializedPoints(on page: PDFPage, expectedPoints: [CGPoint]) -> PDFAnnotation? {
+        page.annotations.reversed().first { annotation in
+            guard let parsed = parseSerializedInkStroke(annotation.contents ?? ""),
+                  parsed.points.count == expectedPoints.count else {
+                return false
+            }
+
+            return zip(parsed.points, expectedPoints).allSatisfy { point, expectedPoint in
+                distance(from: point, to: expectedPoint) <= 0.1
+            }
+        }
+    }
+
+    private func pointIsInsideTriangle(_ point: CGPoint, _ points: [CGPoint]) -> Bool {
+        guard points.count == 3 else {
+            return false
+        }
+
+        let area = triangleArea(points)
+        let area1 = triangleArea([point, points[1], points[2]])
+        let area2 = triangleArea([points[0], point, points[2]])
+        let area3 = triangleArea([points[0], points[1], point])
+
+        return abs(area - (area1 + area2 + area3)) <= max(1, area * 0.02)
+    }
+
+    private func triangleArea(_ points: [CGPoint]) -> CGFloat {
+        guard points.count == 3 else {
+            return 0
+        }
+
+        return abs(
+            points[0].x * (points[1].y - points[2].y) +
+            points[1].x * (points[2].y - points[0].y) +
+            points[2].x * (points[0].y - points[1].y)
+        ) / 2
+    }
+
+    private func ellipsePoints(for geometry: GeometricEllipseGeometry) -> [CGPoint] {
+        let segmentCount = 64
+        let points = (0..<segmentCount).map { index in
+            let angle = CGFloat(index) / CGFloat(segmentCount) * 2 * CGFloat.pi
+
+            return CGPoint(
+                x: geometry.center.x + cos(angle) * geometry.radiusX,
+                y: geometry.center.y + sin(angle) * geometry.radiusY
+            )
+        }
+
+        return closedPoints(points)
+    }
+
+    private func makeEllipseAnnotation(
+        page: PDFPage,
+        geometry: GeometricEllipseGeometry,
+        color: NSColor,
+        lineWidth: CGFloat,
+        annotationID: String
+    ) -> PDFAnnotation {
+        let points = ellipsePoints(for: geometry)
+        let annotation = makeInkAnnotation(
+            page: page,
+            points: points,
+            color: color,
+            lineWidth: lineWidth
+        )
+        annotation.contents = serializedInkStroke(points: points, lineWidth: lineWidth, annotationID: annotationID)
+        return annotation
+    }
+
+    private func ellipseHandles(for geometry: GeometricEllipseGeometry) -> [GeometricEllipseHandle: CGPoint] {
+        [
+            .left: CGPoint(x: geometry.center.x - geometry.radiusX, y: geometry.center.y),
+            .right: CGPoint(x: geometry.center.x + geometry.radiusX, y: geometry.center.y),
+            .top: CGPoint(x: geometry.center.x, y: geometry.center.y + geometry.radiusY),
+            .bottom: CGPoint(x: geometry.center.x, y: geometry.center.y - geometry.radiusY)
+        ]
+    }
+
+    private func ellipseHandle(at point: CGPoint, in ellipse: EditableGeometricEllipse) -> GeometricEllipseHandle? {
+        let radius = max(6, ellipse.lineWidth * 2)
+
+        return ellipseHandles(for: ellipse.geometry).first { _, handlePoint in
+            distance(from: point, to: handlePoint) <= radius
+        }?.key
+    }
+
+    private func resizedEllipse(
+        from geometry: GeometricEllipseGeometry,
+        moving handle: GeometricEllipseHandle,
+        to point: CGPoint
+    ) -> GeometricEllipseGeometry {
+        switch handle {
+        case .left, .right:
+            return GeometricEllipseGeometry(
+                center: geometry.center,
+                radiusX: max(abs(point.x - geometry.center.x), 1),
+                radiusY: geometry.radiusY
+            )
+
+        case .top, .bottom:
+            return GeometricEllipseGeometry(
+                center: geometry.center,
+                radiusX: geometry.radiusX,
+                radiusY: max(abs(point.y - geometry.center.y), 1)
+            )
+        }
+    }
+
+    private func refreshGeometricEllipse() {
+        guard var ellipse = activeGeometricEllipse else {
+            return
+        }
+
+        ellipse.page.removeAnnotation(ellipse.annotation)
+        trackedInkStrokes.removeValue(forKey: ObjectIdentifier(ellipse.annotation))
+
+        let annotation = makeEllipseAnnotation(
+            page: ellipse.page,
+            geometry: ellipse.geometry,
+            color: ellipse.color,
+            lineWidth: ellipse.lineWidth,
+            annotationID: ellipse.annotationID
+        )
+        ellipse.page.addAnnotation(annotation)
+        ellipse.annotation = annotation
+
+        updateTrackedEllipse(ellipse)
+        activeGeometricEllipse = ellipse
+
+        if case .drawing = activeEllipseInteraction {
+            removeGeometricEllipseHandles(from: ellipse)
+        } else {
+            refreshGeometricEllipseHandles()
+        }
+    }
+
+    private func refreshGeometricEllipseHandles() {
+        guard var ellipse = activeGeometricEllipse else {
+            return
+        }
+
+        removeGeometricEllipseHandles(from: ellipse)
+
+        let handleDiameter = max(5, ellipse.lineWidth * 1.2)
+        ellipse.handleAnnotations = ellipseHandles(for: ellipse.geometry).values.map { point in
+            let handleRect = CGRect(
+                x: point.x - handleDiameter / 2,
+                y: point.y - handleDiameter / 2,
+                width: handleDiameter,
+                height: handleDiameter
+            )
+            let annotation = PDFAnnotation(
+                bounds: handleRect,
+                forType: .circle,
+                withProperties: nil
+            )
+            annotation.color = ellipse.color
+            annotation.interiorColor = ellipse.color
+            ellipse.page.addAnnotation(annotation)
+            return annotation
+        }
+
+        activeGeometricEllipse = ellipse
+    }
+
+    private func removeGeometricEllipseHandles(from ellipse: EditableGeometricEllipse) {
+        for handleAnnotation in ellipse.handleAnnotations {
+            ellipse.page.removeAnnotation(handleAnnotation)
+        }
+    }
+
+    private func finishActiveGeometricEllipseEditing() {
+        guard let ellipse = activeGeometricEllipse else {
+            return
+        }
+
+        removeGeometricEllipseHandles(from: ellipse)
+        activeGeometricEllipse = nil
+        activeEllipseInteraction = nil
+    }
+
+    private func updateTrackedEllipse(_ ellipse: EditableGeometricEllipse) {
+        trackedInkStrokes[ObjectIdentifier(ellipse.annotation)] = TrackedInkStroke(
+            page: ellipse.page,
+            annotation: ellipse.annotation,
+            points: ellipsePoints(for: ellipse.geometry),
+            color: ellipse.color,
+            lineWidth: ellipse.lineWidth
+        )
+    }
+
+    private func editableEllipse(at point: CGPoint, on page: PDFPage) -> EditableGeometricEllipse? {
+        for annotation in page.annotations.reversed() {
+            guard let parsed = parseSerializedInkStroke(annotation.contents ?? ""),
+                  let geometry = ellipseGeometry(fromSerializedPoints: parsed.points),
+                  pointIsNearEllipseBorder(point, geometry: geometry, lineWidth: parsed.lineWidth) else {
+                continue
+            }
+
+            return EditableGeometricEllipse(
+                page: page,
+                annotation: annotation,
+                geometry: geometry,
+                color: annotation.color,
+                lineWidth: parsed.lineWidth,
+                annotationID: parsed.annotationID ?? annotationID(for: annotation) ?? newAnnotationID(),
+                handleAnnotations: []
+            )
+        }
+
+        return nil
+    }
+
+    private func ellipseGeometry(fromSerializedPoints points: [CGPoint]) -> GeometricEllipseGeometry? {
+        guard points.count == 65,
+              let firstPoint = points.first,
+              let lastPoint = points.last,
+              distance(from: firstPoint, to: lastPoint) <= 0.01 else {
+            return nil
+        }
+
+        let bounds = boundingRect(for: points)
+
+        guard bounds.width > 0, bounds.height > 0 else {
+            return nil
+        }
+
+        return GeometricEllipseGeometry(
+            center: CGPoint(x: bounds.midX, y: bounds.midY),
+            radiusX: bounds.width / 2,
+            radiusY: bounds.height / 2
+        )
+    }
+
+    private func pointIsNearEllipseBorder(
+        _ point: CGPoint,
+        geometry: GeometricEllipseGeometry,
+        lineWidth: CGFloat
+    ) -> Bool {
+        let tolerance = max(5, lineWidth * 2.5)
+        let points = ellipsePoints(for: geometry)
+
+        return (0..<(points.count - 1)).contains { index in
+            distance(from: point, toSegmentStart: points[index], end: points[index + 1]) <= tolerance
+        }
+    }
+
+    private func pointIsInsideEllipse(_ point: CGPoint, _ geometry: GeometricEllipseGeometry) -> Bool {
+        guard geometry.radiusX > 0, geometry.radiusY > 0 else {
+            return false
+        }
+
+        let normalizedX = (point.x - geometry.center.x) / geometry.radiusX
+        let normalizedY = (point.y - geometry.center.y) / geometry.radiusY
+        return normalizedX * normalizedX + normalizedY * normalizedY <= 1
+    }
+
+    private func arrowPathPoints(for points: GeometricArrowPoints, lineWidth: CGFloat) -> [CGPoint] {
+        let length = distance(from: points.start, to: points.end)
+
+        guard length > 0 else {
+            return [points.start, points.end]
+        }
+
+        let angle = atan2(points.end.y - points.start.y, points.end.x - points.start.x)
+        let wingLength = max(7, lineWidth * 3.5)
+        let wingAngle = CGFloat.pi / 6
+        let leftWing = CGPoint(
+            x: points.end.x - cos(angle - wingAngle) * wingLength,
+            y: points.end.y - sin(angle - wingAngle) * wingLength
+        )
+        let rightWing = CGPoint(
+            x: points.end.x - cos(angle + wingAngle) * wingLength,
+            y: points.end.y - sin(angle + wingAngle) * wingLength
+        )
+
+        return [
+            points.start,
+            points.end,
+            leftWing,
+            points.end,
+            rightWing
+        ]
+    }
+
+    private func makeArrowAnnotation(
+        page: PDFPage,
+        points: GeometricArrowPoints,
+        color: NSColor,
+        lineWidth: CGFloat,
+        annotationID: String
+    ) -> PDFAnnotation {
+        let pathPoints = arrowPathPoints(for: points, lineWidth: lineWidth)
+        let annotation = makeInkAnnotation(
+            page: page,
+            points: pathPoints,
+            color: color,
+            lineWidth: lineWidth
+        )
+        annotation.contents = serializedInkStroke(points: pathPoints, lineWidth: lineWidth, annotationID: annotationID)
+        return annotation
+    }
+
+    private func arrowPoints(fromSerializedPoints points: [CGPoint]) -> GeometricArrowPoints? {
+        guard points.count == 5,
+              distance(from: points[1], to: points[3]) <= 0.01 else {
+            return nil
+        }
+
+        return GeometricArrowPoints(start: points[0], end: points[1])
+    }
+
+    private func arrowEndpoint(at point: CGPoint, in arrow: EditableGeometricArrow) -> GeometricArrowEndpoint? {
+        let radius = max(6, arrow.lineWidth * 2)
+
+        if distance(from: point, to: arrow.points.start) <= radius {
+            return .start
+        }
+
+        if distance(from: point, to: arrow.points.end) <= radius {
+            return .end
+        }
+
+        return nil
+    }
+
+    private func pointIsNearArrow(_ point: CGPoint, arrowPoints: GeometricArrowPoints, lineWidth: CGFloat) -> Bool {
+        let tolerance = max(5, lineWidth * 2.5)
+        return distance(from: point, toSegmentStart: arrowPoints.start, end: arrowPoints.end) <= tolerance
+    }
+
+    private func refreshGeometricArrow() {
+        guard var arrow = activeGeometricArrow else {
+            return
+        }
+
+        arrow.page.removeAnnotation(arrow.annotation)
+        trackedInkStrokes.removeValue(forKey: ObjectIdentifier(arrow.annotation))
+
+        let annotation = makeArrowAnnotation(
+            page: arrow.page,
+            points: arrow.points,
+            color: arrow.color,
+            lineWidth: arrow.lineWidth,
+            annotationID: arrow.annotationID
+        )
+        arrow.page.addAnnotation(annotation)
+        arrow.annotation = annotation
+
+        updateTrackedArrow(arrow)
+        activeGeometricArrow = arrow
+
+        if case .drawing = activeArrowInteraction {
+            removeGeometricArrowHandles(from: arrow)
+        } else {
+            refreshGeometricArrowHandles()
+        }
+    }
+
+    private func refreshGeometricArrowHandles() {
+        guard var arrow = activeGeometricArrow else {
+            return
+        }
+
+        removeGeometricArrowHandles(from: arrow)
+
+        let handleDiameter = max(5, arrow.lineWidth * 1.2)
+        arrow.handleAnnotations = [arrow.points.start, arrow.points.end].map { point in
+            let handleRect = CGRect(
+                x: point.x - handleDiameter / 2,
+                y: point.y - handleDiameter / 2,
+                width: handleDiameter,
+                height: handleDiameter
+            )
+            let annotation = PDFAnnotation(
+                bounds: handleRect,
+                forType: .circle,
+                withProperties: nil
+            )
+            annotation.color = arrow.color
+            annotation.interiorColor = arrow.color
+            arrow.page.addAnnotation(annotation)
+            return annotation
+        }
+
+        activeGeometricArrow = arrow
+    }
+
+    private func removeGeometricArrowHandles(from arrow: EditableGeometricArrow) {
+        for handleAnnotation in arrow.handleAnnotations {
+            arrow.page.removeAnnotation(handleAnnotation)
+        }
+    }
+
+    private func finishActiveGeometricArrowEditing() {
+        guard let arrow = activeGeometricArrow else {
+            return
+        }
+
+        removeGeometricArrowHandles(from: arrow)
+        activeGeometricArrow = nil
+        activeArrowInteraction = nil
+    }
+
+    private func updateTrackedArrow(_ arrow: EditableGeometricArrow) {
+        trackedInkStrokes[ObjectIdentifier(arrow.annotation)] = TrackedInkStroke(
+            page: arrow.page,
+            annotation: arrow.annotation,
+            points: arrowPathPoints(for: arrow.points, lineWidth: arrow.lineWidth),
+            color: arrow.color,
+            lineWidth: arrow.lineWidth
+        )
+    }
+
+    private func editableArrow(at point: CGPoint, on page: PDFPage) -> EditableGeometricArrow? {
+        for annotation in page.annotations.reversed() {
+            guard let parsed = parseSerializedInkStroke(annotation.contents ?? ""),
+                  let arrowPoints = arrowPoints(fromSerializedPoints: parsed.points),
+                  pointIsNearArrow(point, arrowPoints: arrowPoints, lineWidth: parsed.lineWidth) else {
+                continue
+            }
+
+            return EditableGeometricArrow(
+                page: page,
+                annotation: annotation,
+                points: arrowPoints,
+                color: annotation.color,
+                lineWidth: parsed.lineWidth,
+                annotationID: parsed.annotationID ?? annotationID(for: annotation) ?? newAnnotationID(),
+                handleAnnotations: []
+            )
+        }
+
+        return nil
     }
 
     private func applyUnderlineToCurrentSelection() {
@@ -1202,24 +2597,30 @@ final class TrackingPDFView: PDFView {
         )
     }
 
-    private func serializedInkStroke(points: [CGPoint], lineWidth: CGFloat) -> String {
+    private func serializedInkStroke(points: [CGPoint], lineWidth: CGFloat, annotationID: String? = nil) -> String {
         let pointsString = points
             .map { "\($0.x),\($0.y)" }
             .joined(separator: ";")
 
+        if let annotationID {
+            return "SimplePDFReaderInk|\(lineWidth)|\(annotationID)|\(pointsString)"
+        }
+
         return "SimplePDFReaderInk|\(lineWidth)|\(pointsString)"
     }
 
-    private func parseSerializedInkStroke(_ contents: String) -> (lineWidth: CGFloat, points: [CGPoint])? {
+    private func parseSerializedInkStroke(_ contents: String) -> (lineWidth: CGFloat, annotationID: String?, points: [CGPoint])? {
         let parts = contents.split(separator: "|", omittingEmptySubsequences: false)
 
-        guard parts.count == 3,
+        guard (parts.count == 3 || parts.count == 4),
               parts[0] == "SimplePDFReaderInk",
               let lineWidth = Double(parts[1]) else {
             return nil
         }
 
-        let points = parts[2].split(separator: ";").compactMap { pair -> CGPoint? in
+        let annotationID = parts.count == 4 ? String(parts[2]) : nil
+        let pointsPart = parts.count == 4 ? parts[3] : parts[2]
+        let points = pointsPart.split(separator: ";").compactMap { pair -> CGPoint? in
             let coordinates = pair.split(separator: ",")
 
             guard coordinates.count == 2,
@@ -1235,7 +2636,17 @@ final class TrackingPDFView: PDFView {
             return nil
         }
 
-        return (CGFloat(lineWidth), points)
+        return (CGFloat(lineWidth), annotationID?.isEmpty == true ? nil : annotationID, points)
+    }
+
+    private func annotationID(for annotation: PDFAnnotation) -> String? {
+        parseSerializedInkStroke(annotation.contents ?? "")?.annotationID
+    }
+
+    private func annotation(withID annotationID: String, on page: PDFPage) -> PDFAnnotation? {
+        page.annotations.reversed().first { annotation in
+            self.annotationID(for: annotation) == annotationID
+        }
     }
 
     private func eraseInkStrokes(with event: NSEvent) {
@@ -1358,6 +2769,87 @@ final class TrackingPDFView: PDFView {
                 return true
             }
         }
+
+        return false
+    }
+
+    private func strokeIntersectsRect(_ stroke: TrackedInkStroke, _ rect: CGRect) -> Bool {
+        let hitRect = rect.insetBy(dx: -stroke.lineWidth / 2, dy: -stroke.lineWidth / 2)
+
+        guard boundingRect(for: stroke.points).intersects(hitRect) else {
+            return false
+        }
+
+        guard stroke.points.count >= 2 else {
+            return stroke.points.contains { hitRect.contains($0) }
+        }
+
+        for index in 0..<(stroke.points.count - 1) {
+            if segmentIntersectsRect(start: stroke.points[index], end: stroke.points[index + 1], rect: hitRect) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private func strokeIsContainedInRect(_ stroke: TrackedInkStroke, _ rect: CGRect) -> Bool {
+        let strokeBounds = boundingRect(for: stroke.points).insetBy(
+            dx: -stroke.lineWidth / 2,
+            dy: -stroke.lineWidth / 2
+        )
+
+        return rect.contains(strokeBounds)
+    }
+
+    private func segmentIntersectsRect(start: CGPoint, end: CGPoint, rect: CGRect) -> Bool {
+        if rect.contains(start) || rect.contains(end) {
+            return true
+        }
+
+        let corners = [
+            CGPoint(x: rect.minX, y: rect.minY),
+            CGPoint(x: rect.maxX, y: rect.minY),
+            CGPoint(x: rect.maxX, y: rect.maxY),
+            CGPoint(x: rect.minX, y: rect.maxY)
+        ]
+        let edges = [
+            (corners[0], corners[1]),
+            (corners[1], corners[2]),
+            (corners[2], corners[3]),
+            (corners[3], corners[0])
+        ]
+
+        return edges.contains { edgeStart, edgeEnd in
+            segmentsIntersect(start, end, edgeStart, edgeEnd)
+        }
+    }
+
+    private func segmentsIntersect(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) -> Bool {
+        func orientation(_ p: CGPoint, _ q: CGPoint, _ r: CGPoint) -> CGFloat {
+            (q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y)
+        }
+
+        func pointOnSegment(_ p: CGPoint, _ q: CGPoint, _ r: CGPoint) -> Bool {
+            q.x <= max(p.x, r.x) + 0.001 &&
+            q.x + 0.001 >= min(p.x, r.x) &&
+            q.y <= max(p.y, r.y) + 0.001 &&
+            q.y + 0.001 >= min(p.y, r.y)
+        }
+
+        let o1 = orientation(a, b, c)
+        let o2 = orientation(a, b, d)
+        let o3 = orientation(c, d, a)
+        let o4 = orientation(c, d, b)
+
+        if o1 * o2 < 0 && o3 * o4 < 0 {
+            return true
+        }
+
+        if abs(o1) <= 0.001 && pointOnSegment(a, c, b) { return true }
+        if abs(o2) <= 0.001 && pointOnSegment(a, d, b) { return true }
+        if abs(o3) <= 0.001 && pointOnSegment(c, a, d) { return true }
+        if abs(o4) <= 0.001 && pointOnSegment(c, b, d) { return true }
 
         return false
     }
@@ -1569,34 +3061,185 @@ final class TrackingPDFView: PDFView {
         switch action {
         case .addedAnnotations(let items):
             for item in items {
+                let targetAnnotation = item.annotationID.flatMap {
+                    self.annotation(withID: $0, on: item.page)
+                } ?? item.annotation
+
                 if let activeGeometricRectangle,
-                   item.annotation === activeGeometricRectangle.annotation {
+                   (targetAnnotation === activeGeometricRectangle.annotation || item.annotationID == activeGeometricRectangle.annotationID) {
                     finishActiveGeometricRectangleEditing()
                 }
 
-                item.page.removeAnnotation(item.annotation)
-                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(item.annotation))
+                if let activeGeometricTriangle,
+                   (targetAnnotation === activeGeometricTriangle.annotation || item.annotationID == activeGeometricTriangle.annotationID) {
+                    finishActiveGeometricTriangleEditing()
+                }
+
+                if let activeGeometricEllipse,
+                   (targetAnnotation === activeGeometricEllipse.annotation || item.annotationID == activeGeometricEllipse.annotationID) {
+                    finishActiveGeometricEllipseEditing()
+                }
+
+                if let activeGeometricArrow,
+                   (targetAnnotation === activeGeometricArrow.annotation || item.annotationID == activeGeometricArrow.annotationID) {
+                    finishActiveGeometricArrowEditing()
+                }
+
+                item.page.removeAnnotation(targetAnnotation)
+                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(targetAnnotation))
             }
 
-        case .changedGeometricRectangle(let page, let annotation, let oldRect, _):
+        case .changedGeometricRectangle(let page, let annotation, let oldRect, let newRect):
+            let actionAnnotationID = annotationID(for: annotation)
             if var rectangle = activeGeometricRectangle,
                rectangle.page === page,
-               rectangle.annotation === annotation {
+               (actionAnnotationID == rectangle.annotationID || annotation === rectangle.annotation) {
                 rectangle.rect = oldRect
                 activeGeometricRectangle = rectangle
                 refreshGeometricRectangle()
             } else {
-                let lineWidth = parseSerializedInkStroke(annotation.contents ?? "")?.lineWidth ?? annotation.border?.lineWidth ?? penStyle.lineWidth
-                annotation.bounds = annotationRect(for: oldRect)
-                annotation.contents = serializedInkStroke(
+                let targetAnnotation = actionAnnotationID.flatMap {
+                    self.annotation(withID: $0, on: page)
+                } ?? annotationMatchingSerializedPoints(
+                    on: page,
+                    expectedPoints: rectanglePoints(for: newRect)
+                ) ?? annotation
+                let lineWidth = parseSerializedInkStroke(targetAnnotation.contents ?? "")?.lineWidth ?? targetAnnotation.border?.lineWidth ?? penStyle.lineWidth
+                let color = targetAnnotation.color
+                let stableAnnotationID = annotationID(for: targetAnnotation) ?? actionAnnotationID ?? newAnnotationID()
+                page.removeAnnotation(targetAnnotation)
+                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(targetAnnotation))
+
+                let replacement = makeRectangleAnnotation(
+                    page: page,
+                    rect: oldRect,
+                    color: color,
+                    lineWidth: lineWidth,
+                    annotationID: stableAnnotationID
+                )
+                page.addAnnotation(replacement)
+                trackedInkStrokes[ObjectIdentifier(replacement)] = TrackedInkStroke(
+                    page: page,
+                    annotation: replacement,
                     points: rectanglePoints(for: oldRect),
+                    color: color,
                     lineWidth: lineWidth
                 )
-                trackedInkStrokes[ObjectIdentifier(annotation)] = TrackedInkStroke(
+            }
+
+        case .changedGeometricTriangle(let page, let annotation, let oldPoints, let newPoints):
+            let actionAnnotationID = annotationID(for: annotation)
+            if var triangle = activeGeometricTriangle,
+               triangle.page === page,
+               (actionAnnotationID == triangle.annotationID || annotation === triangle.annotation) {
+                triangle.points = oldPoints
+                activeGeometricTriangle = triangle
+                refreshGeometricTriangle()
+            } else {
+                let targetAnnotation = actionAnnotationID.flatMap {
+                    self.annotation(withID: $0, on: page)
+                } ?? annotationMatchingSerializedPoints(
+                    on: page,
+                    expectedPoints: closedPoints(newPoints)
+                ) ?? annotation
+                let lineWidth = parseSerializedInkStroke(targetAnnotation.contents ?? "")?.lineWidth ?? targetAnnotation.border?.lineWidth ?? penStyle.lineWidth
+                let color = targetAnnotation.color
+                let stableAnnotationID = annotationID(for: targetAnnotation) ?? actionAnnotationID ?? newAnnotationID()
+                page.removeAnnotation(targetAnnotation)
+                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(targetAnnotation))
+
+                let replacement = makeTriangleAnnotation(
                     page: page,
-                    annotation: annotation,
-                    points: rectanglePoints(for: oldRect),
-                    color: annotation.color,
+                    points: oldPoints,
+                    color: color,
+                    lineWidth: lineWidth,
+                    annotationID: stableAnnotationID
+                )
+                page.addAnnotation(replacement)
+                trackedInkStrokes[ObjectIdentifier(replacement)] = TrackedInkStroke(
+                    page: page,
+                    annotation: replacement,
+                    points: closedPoints(oldPoints),
+                    color: color,
+                    lineWidth: lineWidth
+                )
+            }
+
+        case .changedGeometricEllipse(let page, let annotation, let oldGeometry, let newGeometry):
+            let actionAnnotationID = annotationID(for: annotation)
+            if var ellipse = activeGeometricEllipse,
+               ellipse.page === page,
+               (actionAnnotationID == ellipse.annotationID || annotation === ellipse.annotation) {
+                ellipse.geometry = oldGeometry
+                activeGeometricEllipse = ellipse
+                refreshGeometricEllipse()
+            } else {
+                let targetAnnotation = actionAnnotationID.flatMap {
+                    self.annotation(withID: $0, on: page)
+                } ?? annotationMatchingSerializedPoints(
+                    on: page,
+                    expectedPoints: ellipsePoints(for: newGeometry)
+                ) ?? annotation
+                let lineWidth = parseSerializedInkStroke(targetAnnotation.contents ?? "")?.lineWidth ?? targetAnnotation.border?.lineWidth ?? penStyle.lineWidth
+                let color = targetAnnotation.color
+                let stableAnnotationID = annotationID(for: targetAnnotation) ?? actionAnnotationID ?? newAnnotationID()
+                page.removeAnnotation(targetAnnotation)
+                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(targetAnnotation))
+
+                let replacement = makeEllipseAnnotation(
+                    page: page,
+                    geometry: oldGeometry,
+                    color: color,
+                    lineWidth: lineWidth,
+                    annotationID: stableAnnotationID
+                )
+                page.addAnnotation(replacement)
+                trackedInkStrokes[ObjectIdentifier(replacement)] = TrackedInkStroke(
+                    page: page,
+                    annotation: replacement,
+                    points: ellipsePoints(for: oldGeometry),
+                    color: color,
+                    lineWidth: lineWidth
+                )
+            }
+
+        case .changedGeometricArrow(let page, let annotation, let oldPoints, let newPoints):
+            let actionAnnotationID = annotationID(for: annotation)
+            if var arrow = activeGeometricArrow,
+               arrow.page === page,
+               (actionAnnotationID == arrow.annotationID || annotation === arrow.annotation) {
+                arrow.points = oldPoints
+                activeGeometricArrow = arrow
+                refreshGeometricArrow()
+            } else {
+                let targetAnnotation = actionAnnotationID.flatMap {
+                    self.annotation(withID: $0, on: page)
+                } ?? annotationMatchingSerializedPoints(
+                    on: page,
+                    expectedPoints: arrowPathPoints(
+                        for: newPoints,
+                        lineWidth: parseSerializedInkStroke(annotation.contents ?? "")?.lineWidth ?? annotation.border?.lineWidth ?? penStyle.lineWidth
+                    )
+                ) ?? annotation
+                let lineWidth = parseSerializedInkStroke(targetAnnotation.contents ?? "")?.lineWidth ?? targetAnnotation.border?.lineWidth ?? penStyle.lineWidth
+                let color = targetAnnotation.color
+                let stableAnnotationID = annotationID(for: targetAnnotation) ?? actionAnnotationID ?? newAnnotationID()
+                page.removeAnnotation(targetAnnotation)
+                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(targetAnnotation))
+
+                let replacement = makeArrowAnnotation(
+                    page: page,
+                    points: oldPoints,
+                    color: color,
+                    lineWidth: lineWidth,
+                    annotationID: stableAnnotationID
+                )
+                page.addAnnotation(replacement)
+                trackedInkStrokes[ObjectIdentifier(replacement)] = TrackedInkStroke(
+                    page: page,
+                    annotation: replacement,
+                    points: arrowPathPoints(for: oldPoints, lineWidth: lineWidth),
+                    color: color,
                     lineWidth: lineWidth
                 )
             }
@@ -1611,6 +3254,16 @@ final class TrackingPDFView: PDFView {
                 stroke.page.addAnnotation(stroke.annotation)
                 trackedInkStrokes[ObjectIdentifier(stroke.annotation)] = stroke
             }
+
+        case .deselectedAnnotation(let stroke, let index):
+            guard !selectedAnnotationStrokes.contains(where: { ObjectIdentifier($0.annotation) == ObjectIdentifier(stroke.annotation) }) else {
+                return
+            }
+
+            let insertionIndex = min(max(index, 0), selectedAnnotationStrokes.count)
+            selectedAnnotationStrokes.insert(stroke, at: insertionIndex)
+            selectedAnnotationOutlines.insert(makeSelectionOutline(for: stroke), at: insertionIndex)
+            return
         }
 
         onDocumentModified?()
@@ -1716,12 +3369,23 @@ final class TrackingPDFView: PDFView {
 private struct PDFAnnotationUndoItem {
     let page: PDFPage
     let annotation: PDFAnnotation
+    let annotationID: String?
+
+    init(page: PDFPage, annotation: PDFAnnotation, annotationID: String? = nil) {
+        self.page = page
+        self.annotation = annotation
+        self.annotationID = annotationID
+    }
 }
 
 private enum AnnotationUndoAction {
     case addedAnnotations([PDFAnnotationUndoItem])
     case changedGeometricRectangle(page: PDFPage, annotation: PDFAnnotation, oldRect: CGRect, newRect: CGRect)
+    case changedGeometricTriangle(page: PDFPage, annotation: PDFAnnotation, oldPoints: [CGPoint], newPoints: [CGPoint])
+    case changedGeometricEllipse(page: PDFPage, annotation: PDFAnnotation, oldGeometry: GeometricEllipseGeometry, newGeometry: GeometricEllipseGeometry)
+    case changedGeometricArrow(page: PDFPage, annotation: PDFAnnotation, oldPoints: GeometricArrowPoints, newPoints: GeometricArrowPoints)
     case erasedStrokes(removedStrokes: [TrackedInkStroke], addedStrokes: [TrackedInkStroke])
+    case deselectedAnnotation(stroke: TrackedInkStroke, index: Int)
 }
 
 private enum GeometricRectangleCorner {
@@ -1737,12 +3401,84 @@ private enum GeometricRectangleInteraction {
     case moving(startPoint: CGPoint, originalRect: CGRect)
 }
 
+private enum GeometricTriangleInteraction {
+    case drawing(center: CGPoint)
+    case resizing(vertexIndex: Int, originalPoints: [CGPoint])
+    case moving(startPoint: CGPoint, originalPoints: [CGPoint])
+}
+
+private enum GeometricEllipseHandle {
+    case left
+    case right
+    case top
+    case bottom
+}
+
+private enum GeometricEllipseInteraction {
+    case drawing(center: CGPoint)
+    case resizing(handle: GeometricEllipseHandle, originalEllipse: GeometricEllipseGeometry)
+    case moving(startPoint: CGPoint, originalEllipse: GeometricEllipseGeometry)
+}
+
+private struct GeometricEllipseGeometry: Equatable {
+    var center: CGPoint
+    var radiusX: CGFloat
+    var radiusY: CGFloat
+}
+
+private enum GeometricArrowEndpoint {
+    case start
+    case end
+}
+
+private enum GeometricArrowInteraction {
+    case drawing(startPoint: CGPoint)
+    case resizing(endpoint: GeometricArrowEndpoint, originalPoints: GeometricArrowPoints)
+    case moving(startPoint: CGPoint, originalPoints: GeometricArrowPoints)
+}
+
+private struct GeometricArrowPoints: Equatable {
+    var start: CGPoint
+    var end: CGPoint
+}
+
 private struct EditableGeometricRectangle {
     let page: PDFPage
-    let annotation: PDFAnnotation
+    var annotation: PDFAnnotation
     var rect: CGRect
     let color: NSColor
     let lineWidth: CGFloat
+    let annotationID: String
+    var handleAnnotations: [PDFAnnotation]
+}
+
+private struct EditableGeometricTriangle {
+    let page: PDFPage
+    var annotation: PDFAnnotation
+    var points: [CGPoint]
+    let color: NSColor
+    let lineWidth: CGFloat
+    let annotationID: String
+    var handleAnnotations: [PDFAnnotation]
+}
+
+private struct EditableGeometricEllipse {
+    let page: PDFPage
+    var annotation: PDFAnnotation
+    var geometry: GeometricEllipseGeometry
+    let color: NSColor
+    let lineWidth: CGFloat
+    let annotationID: String
+    var handleAnnotations: [PDFAnnotation]
+}
+
+private struct EditableGeometricArrow {
+    let page: PDFPage
+    var annotation: PDFAnnotation
+    var points: GeometricArrowPoints
+    let color: NSColor
+    let lineWidth: CGFloat
+    let annotationID: String
     var handleAnnotations: [PDFAnnotation]
 }
 
