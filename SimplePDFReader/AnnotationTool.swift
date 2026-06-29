@@ -55,6 +55,13 @@ enum PenMode {
     case geometricShape
 }
 
+enum GeometricShape {
+    case rectangle
+    case triangle
+    case ellipse
+    case arrow
+}
+
 enum EraserMode {
     case wholeStroke
     case partial
@@ -79,6 +86,7 @@ struct AnnotationSettings {
     var selectedPenColorIndex: Int
     var selectedPenLineWidthIndex: Int
     var penMode: PenMode
+    var selectedGeometricShape: GeometricShape
     var selectedEraserDiameterIndex: Int
     var eraserMode: EraserMode
 
@@ -138,6 +146,7 @@ struct AnnotationSettings {
         selectedPenColorIndex: 0,
         selectedPenLineWidthIndex: 0,
         penMode: .freehand,
+        selectedGeometricShape: .rectangle,
         selectedEraserDiameterIndex: 0,
         eraserMode: .wholeStroke
     )
@@ -166,6 +175,7 @@ struct AnnotationSettingsStore {
             Self.cgFloat(from: $0)
         }
         let penMode = Self.penMode(from: dictionary["penMode"] as? String)
+        let selectedGeometricShape = Self.geometricShape(from: dictionary["selectedGeometricShape"] as? String)
         let eraserMode = Self.eraserMode(from: dictionary["eraserMode"] as? String)
 
         let settings = AnnotationSettings(
@@ -175,6 +185,7 @@ struct AnnotationSettingsStore {
             selectedPenColorIndex: dictionary["selectedPenColorIndex"] as? Int ?? 0,
             selectedPenLineWidthIndex: dictionary["selectedPenLineWidthIndex"] as? Int ?? 0,
             penMode: penMode,
+            selectedGeometricShape: selectedGeometricShape,
             selectedEraserDiameterIndex: dictionary["selectedEraserDiameterIndex"] as? Int ?? 0,
             eraserMode: eraserMode
         )
@@ -186,6 +197,7 @@ struct AnnotationSettingsStore {
             selectedPenColorIndex: settings.clampedSelectedPenColorIndex,
             selectedPenLineWidthIndex: settings.clampedSelectedPenLineWidthIndex,
             penMode: settings.penMode,
+            selectedGeometricShape: settings.selectedGeometricShape,
             selectedEraserDiameterIndex: settings.clampedSelectedEraserDiameterIndex,
             eraserMode: settings.eraserMode
         )
@@ -197,6 +209,7 @@ struct AnnotationSettingsStore {
         selectedPenColorIndex: Int,
         selectedPenLineWidthIndex: Int,
         penMode: PenMode,
+        selectedGeometricShape: GeometricShape,
         eraserDiameters: [CGFloat],
         selectedEraserDiameterIndex: Int,
         eraserMode: EraserMode
@@ -208,6 +221,7 @@ struct AnnotationSettingsStore {
             selectedPenColorIndex: selectedPenColorIndex,
             selectedPenLineWidthIndex: selectedPenLineWidthIndex,
             penMode: penMode,
+            selectedGeometricShape: selectedGeometricShape,
             selectedEraserDiameterIndex: selectedEraserDiameterIndex,
             eraserMode: eraserMode
         )
@@ -219,6 +233,7 @@ struct AnnotationSettingsStore {
             "selectedPenColorIndex": settings.clampedSelectedPenColorIndex,
             "selectedPenLineWidthIndex": settings.clampedSelectedPenLineWidthIndex,
             "penMode": Self.string(from: settings.penMode),
+            "selectedGeometricShape": Self.string(from: settings.selectedGeometricShape),
             "selectedEraserDiameterIndex": settings.clampedSelectedEraserDiameterIndex,
             "eraserMode": Self.string(from: settings.eraserMode)
         ]
@@ -270,6 +285,38 @@ struct AnnotationSettingsStore {
 
         case .geometricShape:
             return "geometricShape"
+        }
+    }
+
+    private static func geometricShape(from string: String?) -> GeometricShape {
+        switch string {
+        case "triangle":
+            return .triangle
+
+        case "ellipse":
+            return .ellipse
+
+        case "arrow":
+            return .arrow
+
+        default:
+            return .rectangle
+        }
+    }
+
+    private static func string(from shape: GeometricShape) -> String {
+        switch shape {
+        case .rectangle:
+            return "rectangle"
+
+        case .triangle:
+            return "triangle"
+
+        case .ellipse:
+            return "ellipse"
+
+        case .arrow:
+            return "arrow"
         }
     }
 

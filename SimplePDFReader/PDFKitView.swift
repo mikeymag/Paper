@@ -19,6 +19,7 @@ struct PDFKitView: NSViewRepresentable {
     let selectedAnnotationTool: AnnotationTool
     let penStyle: AnnotationStyle
     let penMode: PenMode
+    let selectedGeometricShape: GeometricShape
     let eraserStyle: EraserStyle
     let onDocumentModified: () -> Void
     let onPageChanged: (Int, Int) -> Void
@@ -34,6 +35,7 @@ struct PDFKitView: NSViewRepresentable {
         pdfView.selectedAnnotationTool = selectedAnnotationTool
         pdfView.penStyle = penStyle
         pdfView.penMode = penMode
+        pdfView.selectedGeometricShape = selectedGeometricShape
         pdfView.eraserStyle = eraserStyle
         pdfView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
         pdfView.onDocumentModified = onDocumentModified
@@ -86,6 +88,7 @@ struct PDFKitView: NSViewRepresentable {
             trackingPDFView.selectedAnnotationTool = selectedAnnotationTool
             trackingPDFView.penStyle = penStyle
             trackingPDFView.penMode = penMode
+            trackingPDFView.selectedGeometricShape = selectedGeometricShape
             trackingPDFView.eraserStyle = eraserStyle
             trackingPDFView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
             trackingPDFView.onDocumentModified = onDocumentModified
@@ -239,10 +242,12 @@ final class TrackingPDFView: PDFView {
         didSet {
             if oldValue != penMode {
                 finishPenDrawing()
+                finishActiveGeometricRectangleEditing()
                 clearSelection()
             }
         }
     }
+    var selectedGeometricShape: GeometricShape = .rectangle
     var eraserStyle: EraserStyle = .defaultStyle {
         didSet {
             updateAnnotationCursor()
@@ -257,6 +262,7 @@ final class TrackingPDFView: PDFView {
 
             if selectedAnnotationTool != .pen {
                 finishPenDrawing()
+                finishActiveGeometricRectangleEditing()
             }
 
             if oldValue == .eraser && selectedAnnotationTool != .eraser {
@@ -287,6 +293,8 @@ final class TrackingPDFView: PDFView {
     private var annotationUndoStack: [AnnotationUndoAction] = []
     private var trackedInkStrokes: [ObjectIdentifier: TrackedInkStroke] = [:]
     private var activeEraserUndoGroup: EraserUndoGroup?
+    private var activeGeometricRectangle: EditableGeometricRectangle?
+    private var activeGeometricInteraction: GeometricRectangleInteraction?
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -396,8 +404,10 @@ final class TrackingPDFView: PDFView {
             return
         }
 
-        if selectedAnnotationTool == .pen && penMode != .textUnderline {
+        if selectedAnnotationTool == .pen && penMode == .freehand {
             startPenDrawing(with: event)
+        } else if selectedAnnotationTool == .pen && penMode == .geometricShape {
+            handleGeometricMouseDown(with: event)
         } else if selectedAnnotationTool == .pen {
             super.mouseDown(with: event)
         } else {
@@ -418,8 +428,10 @@ final class TrackingPDFView: PDFView {
 
         updateAnnotationCursor()
 
-        if selectedAnnotationTool == .pen && penMode != .textUnderline {
+        if selectedAnnotationTool == .pen && penMode == .freehand {
             continuePenDrawing(with: event)
+        } else if selectedAnnotationTool == .pen && penMode == .geometricShape {
+            handleGeometricMouseDragged(with: event)
         } else if selectedAnnotationTool == .pen {
             super.mouseDragged(with: event)
         } else {
@@ -439,9 +451,11 @@ final class TrackingPDFView: PDFView {
 
         updateAnnotationCursor()
 
-        if selectedAnnotationTool == .pen && penMode != .textUnderline {
+        if selectedAnnotationTool == .pen && penMode == .freehand {
             continuePenDrawing(with: event)
             finishPenDrawing()
+        } else if selectedAnnotationTool == .pen && penMode == .geometricShape {
+            handleGeometricMouseUp(with: event)
         } else if selectedAnnotationTool == .pen {
             super.mouseUp(with: event)
             applyUnderlineToCurrentSelection()
@@ -528,6 +542,128 @@ final class TrackingPDFView: PDFView {
         onDocumentModified?()
         refreshActivePenAnnotation()
         scheduleActivePenPauseAction()
+    }
+
+    private func handleGeometricMouseDown(with event: NSEvent) {
+        guard selectedGeometricShape == .rectangle,
+              let drawingLocation = drawingLocation(for: event) else {
+            return
+        }
+
+        window?.makeFirstResponder(self)
+
+        if let rectangle = activeGeometricRectangle {
+            if rectangle.page === drawingLocation.page {
+                if let corner = rectangleCorner(at: drawingLocation.point, in: rectangle) {
+                    activeGeometricInteraction = .resizing(corner: corner, originalRect: rectangle.rect)
+                    return
+                }
+
+                if rectangle.rect.insetBy(dx: -6, dy: -6).contains(drawingLocation.point) {
+                    activeGeometricInteraction = .moving(startPoint: drawingLocation.point, originalRect: rectangle.rect)
+                    return
+                }
+            }
+
+            finishActiveGeometricRectangleEditing()
+            return
+        }
+
+        let rect = normalizedRect(from: drawingLocation.point, to: drawingLocation.point)
+        let annotation = makeRectangleAnnotation(
+            rect: rect,
+            color: penStyle.color,
+            lineWidth: penStyle.lineWidth
+        )
+        drawingLocation.page.addAnnotation(annotation)
+
+        let rectangle = EditableGeometricRectangle(
+            page: drawingLocation.page,
+            annotation: annotation,
+            rect: rect,
+            color: penStyle.color,
+            lineWidth: penStyle.lineWidth,
+            handleAnnotations: []
+        )
+        activeGeometricRectangle = rectangle
+        activeGeometricInteraction = .drawing(startPoint: drawingLocation.point)
+        updateTrackedRectangle(rectangle)
+        onDocumentModified?()
+    }
+
+    private func handleGeometricMouseDragged(with event: NSEvent) {
+        guard selectedGeometricShape == .rectangle,
+              let drawingLocation = drawingLocation(for: event),
+              var rectangle = activeGeometricRectangle,
+              drawingLocation.page === rectangle.page,
+              let interaction = activeGeometricInteraction else {
+            return
+        }
+
+        switch interaction {
+        case .drawing(let startPoint):
+            rectangle.rect = normalizedRect(from: startPoint, to: drawingLocation.point)
+
+        case .resizing(let corner, let originalRect):
+            rectangle.rect = resizedRect(from: originalRect, moving: corner, to: drawingLocation.point)
+
+        case .moving(let startPoint, let originalRect):
+            let offset = CGSize(
+                width: drawingLocation.point.x - startPoint.x,
+                height: drawingLocation.point.y - startPoint.y
+            )
+            rectangle.rect = originalRect.offsetBy(dx: offset.width, dy: offset.height)
+        }
+
+        activeGeometricRectangle = rectangle
+        refreshGeometricRectangle()
+    }
+
+    private func handleGeometricMouseUp(with event: NSEvent) {
+        guard selectedGeometricShape == .rectangle else {
+            return
+        }
+
+        handleGeometricMouseDragged(with: event)
+
+        guard let interaction = activeGeometricInteraction,
+              let rectangle = activeGeometricRectangle else {
+            return
+        }
+
+        activeGeometricInteraction = nil
+
+        switch interaction {
+        case .drawing:
+            if rectangle.rect.width < 3 || rectangle.rect.height < 3 {
+                rectangle.page.removeAnnotation(rectangle.annotation)
+                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(rectangle.annotation))
+                activeGeometricRectangle = nil
+                return
+            }
+
+            annotationUndoStack.append(.addedAnnotations([PDFAnnotationUndoItem(
+                page: rectangle.page,
+                annotation: rectangle.annotation
+            )]))
+            refreshGeometricRectangleHandles()
+
+        case .resizing(_, let originalRect), .moving(_, let originalRect):
+            guard originalRect != rectangle.rect else {
+                refreshGeometricRectangleHandles()
+                return
+            }
+
+            annotationUndoStack.append(.changedGeometricRectangle(
+                page: rectangle.page,
+                annotation: rectangle.annotation,
+                oldRect: originalRect,
+                newRect: rectangle.rect
+            ))
+            refreshGeometricRectangleHandles()
+        }
+
+        onDocumentModified?()
     }
 
     private func continuePenDrawing(with event: NSEvent) {
@@ -763,6 +899,163 @@ final class TrackingPDFView: PDFView {
         }
 
         return points + [firstPoint]
+    }
+
+    private func makeRectangleAnnotation(rect: CGRect, color: NSColor, lineWidth: CGFloat) -> PDFAnnotation {
+        let annotation = PDFAnnotation(
+            bounds: annotationRect(for: rect),
+            forType: .square,
+            withProperties: nil
+        )
+        annotation.color = color
+        annotation.interiorColor = .clear
+
+        let border = PDFBorder()
+        border.lineWidth = lineWidth
+        annotation.border = border
+        annotation.contents = serializedInkStroke(points: rectanglePoints(for: rect), lineWidth: lineWidth)
+        return annotation
+    }
+
+    private func annotationRect(for rect: CGRect) -> CGRect {
+        CGRect(
+            x: rect.minX,
+            y: rect.minY,
+            width: max(rect.width, 1),
+            height: max(rect.height, 1)
+        )
+    }
+
+    private func rectangleCorners(for rect: CGRect) -> [GeometricRectangleCorner: CGPoint] {
+        [
+            .topLeft: CGPoint(x: rect.minX, y: rect.maxY),
+            .topRight: CGPoint(x: rect.maxX, y: rect.maxY),
+            .bottomRight: CGPoint(x: rect.maxX, y: rect.minY),
+            .bottomLeft: CGPoint(x: rect.minX, y: rect.minY)
+        ]
+    }
+
+    private func rectangleCorner(at point: CGPoint, in rectangle: EditableGeometricRectangle) -> GeometricRectangleCorner? {
+        let radius = max(6, rectangle.lineWidth * 2)
+
+        return rectangleCorners(for: rectangle.rect).first { _, cornerPoint in
+            distance(from: point, to: cornerPoint) <= radius
+        }?.key
+    }
+
+    private func normalizedRect(from start: CGPoint, to end: CGPoint) -> CGRect {
+        CGRect(
+            x: min(start.x, end.x),
+            y: min(start.y, end.y),
+            width: abs(end.x - start.x),
+            height: abs(end.y - start.y)
+        )
+    }
+
+    private func resizedRect(
+        from rect: CGRect,
+        moving corner: GeometricRectangleCorner,
+        to point: CGPoint
+    ) -> CGRect {
+        let oppositePoint: CGPoint
+
+        switch corner {
+        case .topLeft:
+            oppositePoint = CGPoint(x: rect.maxX, y: rect.minY)
+
+        case .topRight:
+            oppositePoint = CGPoint(x: rect.minX, y: rect.minY)
+
+        case .bottomRight:
+            oppositePoint = CGPoint(x: rect.minX, y: rect.maxY)
+
+        case .bottomLeft:
+            oppositePoint = CGPoint(x: rect.maxX, y: rect.maxY)
+        }
+
+        return normalizedRect(from: oppositePoint, to: point)
+    }
+
+    private func refreshGeometricRectangle() {
+        guard var rectangle = activeGeometricRectangle else {
+            return
+        }
+
+        rectangle.annotation.bounds = annotationRect(for: rectangle.rect)
+        rectangle.annotation.color = rectangle.color
+        rectangle.annotation.interiorColor = .clear
+
+        let border = PDFBorder()
+        border.lineWidth = rectangle.lineWidth
+        rectangle.annotation.border = border
+        rectangle.annotation.contents = serializedInkStroke(
+            points: rectanglePoints(for: rectangle.rect),
+            lineWidth: rectangle.lineWidth
+        )
+
+        updateTrackedRectangle(rectangle)
+        activeGeometricRectangle = rectangle
+
+        if case .drawing = activeGeometricInteraction {
+            removeGeometricRectangleHandles(from: rectangle)
+        } else {
+            refreshGeometricRectangleHandles()
+        }
+    }
+
+    private func refreshGeometricRectangleHandles() {
+        guard var rectangle = activeGeometricRectangle else {
+            return
+        }
+
+        removeGeometricRectangleHandles(from: rectangle)
+
+        let handleDiameter = max(5, rectangle.lineWidth * 1.2)
+        rectangle.handleAnnotations = rectangleCorners(for: rectangle.rect).values.map { point in
+            let handleRect = CGRect(
+                x: point.x - handleDiameter / 2,
+                y: point.y - handleDiameter / 2,
+                width: handleDiameter,
+                height: handleDiameter
+            )
+            let annotation = PDFAnnotation(
+                bounds: handleRect,
+                forType: .circle,
+                withProperties: nil
+            )
+            annotation.color = rectangle.color
+            annotation.interiorColor = rectangle.color
+            rectangle.page.addAnnotation(annotation)
+            return annotation
+        }
+
+        activeGeometricRectangle = rectangle
+    }
+
+    private func removeGeometricRectangleHandles(from rectangle: EditableGeometricRectangle) {
+        for handleAnnotation in rectangle.handleAnnotations {
+            rectangle.page.removeAnnotation(handleAnnotation)
+        }
+    }
+
+    private func finishActiveGeometricRectangleEditing() {
+        guard let rectangle = activeGeometricRectangle else {
+            return
+        }
+
+        removeGeometricRectangleHandles(from: rectangle)
+        activeGeometricRectangle = nil
+        activeGeometricInteraction = nil
+    }
+
+    private func updateTrackedRectangle(_ rectangle: EditableGeometricRectangle) {
+        trackedInkStrokes[ObjectIdentifier(rectangle.annotation)] = TrackedInkStroke(
+            page: rectangle.page,
+            annotation: rectangle.annotation,
+            points: rectanglePoints(for: rectangle.rect),
+            color: rectangle.color,
+            lineWidth: rectangle.lineWidth
+        )
     }
 
     private func applyUnderlineToCurrentSelection() {
@@ -1276,8 +1569,36 @@ final class TrackingPDFView: PDFView {
         switch action {
         case .addedAnnotations(let items):
             for item in items {
+                if let activeGeometricRectangle,
+                   item.annotation === activeGeometricRectangle.annotation {
+                    finishActiveGeometricRectangleEditing()
+                }
+
                 item.page.removeAnnotation(item.annotation)
                 trackedInkStrokes.removeValue(forKey: ObjectIdentifier(item.annotation))
+            }
+
+        case .changedGeometricRectangle(let page, let annotation, let oldRect, _):
+            if var rectangle = activeGeometricRectangle,
+               rectangle.page === page,
+               rectangle.annotation === annotation {
+                rectangle.rect = oldRect
+                activeGeometricRectangle = rectangle
+                refreshGeometricRectangle()
+            } else {
+                let lineWidth = parseSerializedInkStroke(annotation.contents ?? "")?.lineWidth ?? annotation.border?.lineWidth ?? penStyle.lineWidth
+                annotation.bounds = annotationRect(for: oldRect)
+                annotation.contents = serializedInkStroke(
+                    points: rectanglePoints(for: oldRect),
+                    lineWidth: lineWidth
+                )
+                trackedInkStrokes[ObjectIdentifier(annotation)] = TrackedInkStroke(
+                    page: page,
+                    annotation: annotation,
+                    points: rectanglePoints(for: oldRect),
+                    color: annotation.color,
+                    lineWidth: lineWidth
+                )
             }
 
         case .erasedStrokes(removedStrokes: let removedStrokes, addedStrokes: let addedStrokes):
@@ -1399,7 +1720,30 @@ private struct PDFAnnotationUndoItem {
 
 private enum AnnotationUndoAction {
     case addedAnnotations([PDFAnnotationUndoItem])
+    case changedGeometricRectangle(page: PDFPage, annotation: PDFAnnotation, oldRect: CGRect, newRect: CGRect)
     case erasedStrokes(removedStrokes: [TrackedInkStroke], addedStrokes: [TrackedInkStroke])
+}
+
+private enum GeometricRectangleCorner {
+    case topLeft
+    case topRight
+    case bottomRight
+    case bottomLeft
+}
+
+private enum GeometricRectangleInteraction {
+    case drawing(startPoint: CGPoint)
+    case resizing(corner: GeometricRectangleCorner, originalRect: CGRect)
+    case moving(startPoint: CGPoint, originalRect: CGRect)
+}
+
+private struct EditableGeometricRectangle {
+    let page: PDFPage
+    let annotation: PDFAnnotation
+    var rect: CGRect
+    let color: NSColor
+    let lineWidth: CGFloat
+    var handleAnnotations: [PDFAnnotation]
 }
 
 private final class EraserUndoGroup {

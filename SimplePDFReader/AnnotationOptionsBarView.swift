@@ -15,6 +15,7 @@ struct AnnotationOptionsBarView: View {
     @Binding var selectedPenColorIndex: Int
     @Binding var selectedPenLineWidthIndex: Int
     @Binding var selectedPenMode: PenMode
+    @Binding var selectedGeometricShape: GeometricShape
     @Binding var eraserStyle: EraserStyle
     @Binding var eraserDiameters: [CGFloat]
     @Binding var selectedEraserDiameterIndex: Int
@@ -28,6 +29,7 @@ struct AnnotationOptionsBarView: View {
     @State private var activeColorPickerIndex: Int?
     @State private var activeLineWidthPopoverIndex: Int?
     @State private var activeEraserDiameterPopoverIndex: Int?
+    @State private var isShowingGeometricShapePopover: Bool = false
 
     var body: some View {
         if selectedAnnotationTool.showsOptionsBar {
@@ -380,8 +382,16 @@ struct AnnotationOptionsBarView: View {
 
     private func penModeButton(_ mode: PenMode) -> some View {
         Button {
-            selectedPenMode = mode
-            onSettingsChanged()
+            if mode == .geometricShape {
+                selectedPenMode = mode
+                suppressNextPDFClick()
+                isShowingGeometricShapePopover = true
+                onSettingsChanged()
+            } else {
+                selectedPenMode = mode
+                isShowingGeometricShapePopover = false
+                onSettingsChanged()
+            }
         } label: {
             PenModeIconView(
                 mode: mode,
@@ -392,6 +402,27 @@ struct AnnotationOptionsBarView: View {
         }
         .buttonStyle(.plain)
         .help(helpText(for: mode))
+        .popover(
+            isPresented: Binding(
+                get: { mode == .geometricShape && isShowingGeometricShapePopover },
+                set: { isPresented in
+                    if !isPresented {
+                        isShowingGeometricShapePopover = false
+                    }
+                }
+            ),
+            arrowEdge: .top
+        ) {
+            GeometricShapePickerPopover(
+                selectedShape: $selectedGeometricShape,
+                selectShape: { shape in
+                    selectedGeometricShape = shape
+                    selectedPenMode = .geometricShape
+                    suppressNextPDFClick()
+                    onSettingsChanged()
+                }
+            )
+        }
     }
 
     private func helpText(for mode: PenMode) -> String {
@@ -492,6 +523,104 @@ private struct PenModeIconView: View {
                         .stroke(color, lineWidth: 1.7)
                         .frame(width: size * 0.36, height: size * 0.36)
                         .position(x: size * 0.62, y: size * 0.38)
+                }
+            }
+        }
+    }
+}
+
+private struct GeometricShapePickerPopover: View {
+    @Binding var selectedShape: GeometricShape
+
+    let selectShape: (GeometricShape) -> Void
+
+    private let shapes: [GeometricShape] = [
+        .rectangle,
+        .triangle,
+        .ellipse,
+        .arrow
+    ]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(Array(shapes.enumerated()), id: \.offset) { _, shape in
+                Button {
+                    selectShape(shape)
+                } label: {
+                    GeometricShapeIconView(
+                        shape: shape,
+                        isSelected: selectedShape == shape
+                    )
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(helpText(for: shape))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private func helpText(for shape: GeometricShape) -> String {
+        switch shape {
+        case .rectangle:
+            return "矩形"
+
+        case .triangle:
+            return "三角形"
+
+        case .ellipse:
+            return "圆/椭圆"
+
+        case .arrow:
+            return "长箭头"
+        }
+    }
+}
+
+private struct GeometricShapeIconView: View {
+    let shape: GeometricShape
+    let isSelected: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = min(geometry.size.width, geometry.size.height)
+            let color = isSelected ? Color.blue.opacity(0.66) : Color.primary.opacity(0.56)
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(isSelected ? Color.blue.opacity(0.10) : Color.clear)
+
+                switch shape {
+                case .rectangle:
+                    RoundedRectangle(cornerRadius: size * 0.06)
+                        .stroke(color, lineWidth: 1.8)
+                        .frame(width: size * 0.58, height: size * 0.42)
+
+                case .triangle:
+                    Path { path in
+                        path.move(to: CGPoint(x: size * 0.50, y: size * 0.20))
+                        path.addLine(to: CGPoint(x: size * 0.78, y: size * 0.74))
+                        path.addLine(to: CGPoint(x: size * 0.22, y: size * 0.74))
+                        path.closeSubpath()
+                    }
+                    .stroke(color, style: StrokeStyle(lineWidth: 1.8, lineJoin: .round))
+
+                case .ellipse:
+                    Ellipse()
+                        .stroke(color, lineWidth: 1.8)
+                        .frame(width: size * 0.62, height: size * 0.44)
+
+                case .arrow:
+                    Path { path in
+                        path.move(to: CGPoint(x: size * 0.20, y: size * 0.62))
+                        path.addLine(to: CGPoint(x: size * 0.76, y: size * 0.34))
+                        path.move(to: CGPoint(x: size * 0.60, y: size * 0.28))
+                        path.addLine(to: CGPoint(x: size * 0.76, y: size * 0.34))
+                        path.addLine(to: CGPoint(x: size * 0.70, y: size * 0.50))
+                    }
+                    .stroke(color, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
                 }
             }
         }
