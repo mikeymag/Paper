@@ -44,6 +44,7 @@ struct ReaderToolbarView: View {
             GeometryReader { geometry in
                 let penX = geometry.size.width * 0.40
                 let eraserX = geometry.size.width * 0.45
+                let highlighterX = geometry.size.width * 0.50
 
                 ZStack {
                     Button {
@@ -74,6 +75,21 @@ struct ReaderToolbarView: View {
                     .position(
                         x: eraserX,
                         y: geometry.size.height / 2
+                    )
+
+                    Button {
+                        toggleAnnotationTool(.highlighter)
+                    } label: {
+                        HighlighterToolIconView(isSelected: selectedAnnotationTool == .highlighter)
+                            .frame(width: 29, height: 29)
+                            .frame(width: 40, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("荧光笔")
+                    .position(
+                        x: highlighterX - 4,
+                        y: geometry.size.height / 2 + 1.5
                     )
                 }
             }

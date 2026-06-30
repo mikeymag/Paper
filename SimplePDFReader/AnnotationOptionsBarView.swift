@@ -30,6 +30,17 @@ struct AnnotationOptionsBarView: View {
     @State private var activeLineWidthPopoverIndex: Int?
     @State private var activeEraserDiameterPopoverIndex: Int?
     @State private var isShowingGeometricShapePopover: Bool = false
+    @State private var selectedHighlighterColorIndex: Int = 0
+    @State private var selectedHighlighterLineWidthIndex: Int = 0
+    @State private var selectedHighlighterMode: PenMode = .freehand
+    @State private var highlighterOpacity: CGFloat = 0.35
+    @State private var isShowingHighlighterOpacityPopover: Bool = false
+
+    private let highlighterColorSlots: [NSColor] = [
+        .systemYellow,
+        .systemGreen,
+        .systemPink
+    ]
 
     var body: some View {
         if selectedAnnotationTool.showsOptionsBar {
@@ -40,6 +51,9 @@ struct AnnotationOptionsBarView: View {
 
                 case .eraser:
                     eraserOptionsView
+
+                case .highlighter:
+                    highlighterOptionsView
 
                 default:
                     EmptyView()
@@ -107,6 +121,43 @@ struct AnnotationOptionsBarView: View {
                 penModeButton(.textUnderline)
                 penModeButton(.geometricShape)
             }
+        }
+    }
+
+    private var highlighterOptionsView: some View {
+        HStack(spacing: 12.2) {
+            HStack(spacing: 10.4) {
+                ForEach(highlighterColorSlots.indices, id: \.self) { index in
+                    highlighterColorDot(index: index)
+                }
+            }
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.22))
+                .frame(width: 1.2, height: 28.8)
+                .padding(.horizontal, 2.0)
+
+            HStack(spacing: 5.85) {
+                highlighterLineWidthDot(index: 0, penWidthIndex: 1)
+                highlighterLineWidthDot(index: 1, penWidthIndex: 2)
+            }
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.22))
+                .frame(width: 1.2, height: 28.8)
+                .padding(.horizontal, 2.0)
+
+            HStack(spacing: 8.5) {
+                highlighterModeButton(.freehand)
+                highlighterModeButton(.textUnderline)
+            }
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.22))
+                .frame(width: 1.2, height: 28.8)
+                .padding(.horizontal, 2.0)
+
+            highlighterOpacityButton
         }
     }
 
@@ -260,6 +311,87 @@ struct AnnotationOptionsBarView: View {
         }
 
         return selectedPenColorIndex
+    }
+
+    private func highlighterColorDot(index: Int) -> some View {
+        Button {
+            selectedHighlighterColorIndex = index
+            suppressNextPDFClick()
+        } label: {
+            Circle()
+                .fill(Color(nsColor: highlighterColorSlots[index]).opacity(0.72))
+                .frame(
+                    width: selectedHighlighterColorIndex == index ? 24 : 17.3,
+                    height: selectedHighlighterColorIndex == index ? 24 : 17.3
+                )
+                .overlay(
+                    Circle()
+                        .stroke(Color.primary.opacity(0.18), lineWidth: 0.6)
+                )
+                .frame(width: 28.8, height: 28.8)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("荧光笔颜色")
+    }
+
+    private func highlighterLineWidthDot(index: Int, penWidthIndex: Int) -> some View {
+        Button {
+            selectedHighlighterLineWidthIndex = index
+            suppressNextPDFClick()
+        } label: {
+            Circle()
+                .fill(Color.primary.opacity(selectedHighlighterLineWidthIndex == index ? 0.78 : 0.42))
+                .frame(
+                    width: lineWidthDotDiameter(for: penWidthIndex),
+                    height: lineWidthDotDiameter(for: penWidthIndex)
+                )
+                .frame(width: 28.8, height: 28.8)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("荧光笔粗细")
+    }
+
+    private func highlighterModeButton(_ mode: PenMode) -> some View {
+        Button {
+            selectedHighlighterMode = mode
+            suppressNextPDFClick()
+        } label: {
+            PenModeIconView(
+                mode: mode,
+                isSelected: selectedHighlighterMode == mode,
+                strokeScale: 1.44
+            )
+            .frame(width: 28.8, height: 28.8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(mode == .freehand ? "荧光笔自由绘制" : "荧光笔文字下划线")
+    }
+
+    private var highlighterOpacityButton: some View {
+        Button {
+            suppressNextPDFClick()
+            isShowingHighlighterOpacityPopover = true
+        } label: {
+            HighlighterOpacityIconView(opacity: highlighterOpacity)
+                .frame(width: 28.8, height: 28.8)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("荧光笔透明度")
+        .popover(
+            isPresented: $isShowingHighlighterOpacityPopover,
+            arrowEdge: .top
+        ) {
+            HighlighterOpacityPickerPopover(
+                opacity: $highlighterOpacity,
+                updateOpacity: {
+                    suppressNextPDFClick()
+                }
+            )
+        }
     }
 
     private func lineWidthDot(index: Int) -> some View {
@@ -479,6 +611,13 @@ struct AnnotationOptionsBarView: View {
 private struct PenModeIconView: View {
     let mode: PenMode
     let isSelected: Bool
+    let strokeScale: CGFloat
+
+    init(mode: PenMode, isSelected: Bool, strokeScale: CGFloat = 1) {
+        self.mode = mode
+        self.isSelected = isSelected
+        self.strokeScale = strokeScale
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -500,7 +639,7 @@ private struct PenModeIconView: View {
                     }
                     .stroke(
                         color,
-                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+                        style: StrokeStyle(lineWidth: 2.2 * strokeScale, lineCap: .round, lineJoin: .round)
                     )
                 } else if mode == .textUnderline {
                     Text("a")
@@ -512,7 +651,7 @@ private struct PenModeIconView: View {
                         path.move(to: CGPoint(x: size * 0.24, y: size * 0.74))
                         path.addLine(to: CGPoint(x: size * 0.76, y: size * 0.74))
                     }
-                    .stroke(color, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                    .stroke(color, style: StrokeStyle(lineWidth: 1.8 * strokeScale, lineCap: .round))
                 } else {
                     RoundedRectangle(cornerRadius: size * 0.08)
                         .stroke(color, lineWidth: 1.7)
@@ -627,6 +766,62 @@ private struct GeometricShapeIconView: View {
     }
 }
 
+private struct HighlighterOpacityIconView: View {
+    let opacity: CGFloat
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = min(geometry.size.width, geometry.size.height)
+            let circleSize = size * 0.66
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color.clear)
+
+                CheckerboardView()
+                    .clipShape(Circle())
+                    .frame(width: circleSize, height: circleSize)
+                    .overlay(
+                        Circle()
+                            .fill(Color.yellow.opacity(opacity))
+                    )
+                    .overlay(
+                        Circle()
+                            .stroke(Color.primary.opacity(0.46), lineWidth: 1.2)
+                    )
+            }
+        }
+    }
+}
+
+private struct CheckerboardView: View {
+    var body: some View {
+        GeometryReader { geometry in
+            let tile = max(geometry.size.width / 4, 1)
+
+            Canvas { context, size in
+                for row in 0..<4 {
+                    for column in 0..<4 {
+                        let isDark = (row + column).isMultiple(of: 2)
+                        let rect = CGRect(
+                            x: CGFloat(column) * tile,
+                            y: CGFloat(row) * tile,
+                            width: tile,
+                            height: tile
+                        )
+                        var path = Path()
+                        path.addRect(rect)
+                        context.fill(
+                            path,
+                            with: .color(isDark ? Color.primary.opacity(0.18) : Color.white.opacity(0.92))
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct PenColorPickerPopover: View {
     @Binding var hue: CGFloat
     @Binding var saturation: CGFloat
@@ -659,6 +854,84 @@ private struct PenColorPickerPopover: View {
                 )
         }
         .padding(14)
+    }
+}
+
+private struct HighlighterOpacityPickerPopover: View {
+    @Binding var opacity: CGFloat
+
+    let updateOpacity: () -> Void
+
+    var body: some View {
+        HStack(spacing: 16.8) {
+            HighlighterOpacitySlider(
+                opacity: $opacity,
+                updateOpacity: updateOpacity
+            )
+            .frame(width: 180, height: 40.8)
+
+            CheckerboardView()
+                .clipShape(Circle())
+                .frame(width: 30, height: 30)
+                .overlay(
+                    Circle()
+                        .fill(Color.yellow.opacity(opacity))
+                )
+                .overlay(
+                    Circle()
+                        .stroke(Color.primary.opacity(0.36), lineWidth: 1)
+                )
+                .frame(width: 36, height: 36)
+        }
+        .padding(.horizontal, 16.8)
+        .padding(.vertical, 14.4)
+    }
+}
+
+private struct HighlighterOpacitySlider: View {
+    @Binding var opacity: CGFloat
+
+    let updateOpacity: () -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let knobDiameter: CGFloat = 19.8
+            let knobRadius = knobDiameter / 2
+            let usableWidth = max(width - knobDiameter, 1)
+            let x = knobRadius + min(max(opacity, 0), 1) * usableWidth
+
+            ZStack(alignment: .leading) {
+                LinearGradient(
+                    colors: [
+                        Color.yellow.opacity(0.12),
+                        Color.yellow.opacity(0.9)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(height: 4.8)
+                .clipShape(Capsule())
+                .padding(.horizontal, knobRadius)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: knobDiameter, height: knobDiameter)
+                    .overlay(
+                        Circle()
+                            .stroke(Color.primary.opacity(0.28), lineWidth: 0.8)
+                    )
+                    .position(x: x, y: geometry.size.height / 2)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        opacity = min(max((value.location.x - knobRadius) / usableWidth, 0), 1)
+                        updateOpacity()
+                    }
+            )
+        }
     }
 }
 
