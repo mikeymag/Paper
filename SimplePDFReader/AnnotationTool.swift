@@ -60,8 +60,8 @@ struct AnnotationStyle {
     ]
 
     static let defaultHighlighterLineWidths: [CGFloat] = [
-        2.4,
-        10
+        4.8,
+        18
     ]
 }
 
@@ -364,7 +364,7 @@ struct AnnotationSettingsStore {
     }
 
     private static func clampedHighlighterLineWidth(_ lineWidth: CGFloat) -> CGFloat {
-        min(max(lineWidth, 0.4), 10)
+        min(max(lineWidth, 1.2), 18)
     }
 
     private static func clampedEraserDiameter(_ diameter: CGFloat) -> CGFloat {

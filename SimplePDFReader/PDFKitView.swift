@@ -254,6 +254,7 @@ final class TrackingPDFView: PDFView {
         didSet {
             if oldValue != penMode {
                 finishPenDrawing()
+                cancelUnderlineDrawing()
                 finishActiveGeometricRectangleEditing()
                 finishActiveGeometricTriangleEditing()
                 finishActiveGeometricEllipseEditing()
@@ -266,6 +267,7 @@ final class TrackingPDFView: PDFView {
         didSet {
             if oldValue != highlighterMode {
                 finishPenDrawing()
+                cancelUnderlineDrawing()
                 clearSelection()
             }
         }
@@ -286,6 +288,7 @@ final class TrackingPDFView: PDFView {
 
             if selectedAnnotationTool != .pen {
                 finishPenDrawing()
+                cancelUnderlineDrawing()
                 finishActiveGeometricRectangleEditing()
                 finishActiveGeometricTriangleEditing()
                 finishActiveGeometricEllipseEditing()
@@ -312,6 +315,8 @@ final class TrackingPDFView: PDFView {
     private var activePenPoints: [CGPoint] = []
     private var activePenAnnotation: PDFAnnotation?
     private var activePenStyle: AnnotationStyle?
+    private var activeUnderlineDrag: (page: PDFPage, start: CGPoint, style: AnnotationStyle, tool: AnnotationTool)?
+    private var activeUnderlinePreviewAnnotations: [(page: PDFPage, annotation: PDFAnnotation)] = []
     private var penTrackingArea: NSTrackingArea?
     private var straightenPenTimer: Timer?
     private var hasStraightenedActivePenPath: Bool = false
@@ -467,7 +472,7 @@ final class TrackingPDFView: PDFView {
         } else if selectedAnnotationTool == .pen && penMode == .geometricShape {
             handleGeometricMouseDown(with: event)
         } else if isAnnotationDrawingTool {
-            super.mouseDown(with: event)
+            startUnderlineDrawing(with: event)
         } else {
             beginEraserUndoGroup()
             eraseInkStrokes(with: event)
@@ -495,7 +500,7 @@ final class TrackingPDFView: PDFView {
         } else if selectedAnnotationTool == .pen && penMode == .geometricShape {
             handleGeometricMouseDragged(with: event)
         } else if isAnnotationDrawingTool {
-            super.mouseDragged(with: event)
+            updateUnderlineDrawing(with: event)
         } else {
             eraseInkStrokes(with: event)
         }
@@ -523,8 +528,7 @@ final class TrackingPDFView: PDFView {
         } else if selectedAnnotationTool == .pen && penMode == .geometricShape {
             handleGeometricMouseUp(with: event)
         } else if isAnnotationDrawingTool {
-            super.mouseUp(with: event)
-            applyUnderlineToCurrentSelection()
+            finishUnderlineDrawing(with: event)
         } else {
             eraseInkStrokes(with: event)
             finishEraserUndoGroup()
@@ -2490,55 +2494,53 @@ final class TrackingPDFView: PDFView {
         return nil
     }
 
-    private func applyUnderlineToCurrentSelection() {
-        guard let selection = currentSelection else {
+    private func startUnderlineDrawing(with event: NSEvent) {
+        guard let drawingLocation = drawingLocation(for: event) else {
             return
         }
 
-        let lineSelections = selection.selectionsByLine()
-        let selectedLines = lineSelections.isEmpty ? [selection] : lineSelections
-        var addedItems: [PDFAnnotationUndoItem] = []
+        window?.makeFirstResponder(self)
+        clearSelection()
+        activeUnderlineDrag = (
+            page: drawingLocation.page,
+            start: drawingLocation.point,
+            style: activeInkStyle,
+            tool: selectedAnnotationTool
+        )
+        refreshUnderlinePreview(to: drawingLocation.point)
+    }
 
-        for lineSelection in selectedLines {
-            for page in lineSelection.pages {
-                let bounds = lineSelection.bounds(for: page).insetBy(dx: -1, dy: -1)
-
-                guard bounds.width > 0, bounds.height > 0 else {
-                    continue
-                }
-
-                let style = activeInkStyle
-                let underlineLineWidth = selectedAnnotationTool == .highlighter ? max(bounds.height, 1) : style.lineWidth
-                let underlineY = selectedAnnotationTool == .highlighter
-                    ? bounds.midY
-                    : bounds.minY + max(style.lineWidth, 1)
-                let points = [
-                    CGPoint(x: bounds.minX, y: underlineY),
-                    CGPoint(x: bounds.maxX, y: underlineY)
-                ]
-                let annotation = makeInkAnnotation(
-                    page: page,
-                    points: points,
-                    color: style.color,
-                    lineWidth: underlineLineWidth
-                )
-
-                page.addAnnotation(annotation)
-                trackedInkStrokes[ObjectIdentifier(annotation)] = TrackedInkStroke(
-                    page: page,
-                    annotation: annotation,
-                    points: points,
-                    color: style.color,
-                    lineWidth: underlineLineWidth
-                )
-                addedItems.append(PDFAnnotationUndoItem(
-                    page: page,
-                    annotation: annotation
-                ))
-            }
+    private func updateUnderlineDrawing(with event: NSEvent) {
+        guard let activeUnderlineDrag,
+              let drawingLocation = drawingLocation(for: event),
+              drawingLocation.page === activeUnderlineDrag.page else {
+            return
         }
 
+        refreshUnderlinePreview(to: drawingLocation.point)
+    }
+
+    private func finishUnderlineDrawing(with event: NSEvent) {
+        guard let activeUnderlineDrag else {
+            return
+        }
+
+        let endPoint = drawingLocation(for: event)?.point ?? activeUnderlineDrag.start
+        let selection = underlineSelection(from: activeUnderlineDrag.start, to: endPoint, on: activeUnderlineDrag.page)
+        removeUnderlinePreviewAnnotations()
+        self.activeUnderlineDrag = nil
         clearSelection()
+
+        guard let selection else {
+            return
+        }
+
+        let addedItems = addUnderlineAnnotations(
+            for: selection,
+            style: activeUnderlineDrag.style,
+            tool: activeUnderlineDrag.tool,
+            tracksAnnotations: true
+        )
 
         guard !addedItems.isEmpty else {
             return
@@ -2546,6 +2548,115 @@ final class TrackingPDFView: PDFView {
 
         annotationUndoStack.append(.addedAnnotations(addedItems))
         onDocumentModified?()
+    }
+
+    private func cancelUnderlineDrawing() {
+        activeUnderlineDrag = nil
+        removeUnderlinePreviewAnnotations()
+        clearSelection()
+    }
+
+    private func refreshUnderlinePreview(to point: CGPoint) {
+        guard let activeUnderlineDrag else {
+            return
+        }
+
+        removeUnderlinePreviewAnnotations()
+
+        guard let selection = underlineSelection(from: activeUnderlineDrag.start, to: point, on: activeUnderlineDrag.page) else {
+            clearSelection()
+            return
+        }
+
+        let previewItems = addUnderlineAnnotations(
+            for: selection,
+            style: activeUnderlineDrag.style,
+            tool: activeUnderlineDrag.tool,
+            tracksAnnotations: false
+        )
+        activeUnderlinePreviewAnnotations = previewItems.map { item in
+            (page: item.page, annotation: item.annotation)
+        }
+        clearSelection()
+    }
+
+    private func removeUnderlinePreviewAnnotations() {
+        for item in activeUnderlinePreviewAnnotations {
+            item.page.removeAnnotation(item.annotation)
+        }
+
+        activeUnderlinePreviewAnnotations = []
+    }
+
+    private func underlineSelection(from start: CGPoint, to end: CGPoint, on page: PDFPage) -> PDFSelection? {
+        guard distance(from: start, to: end) > 1 else {
+            return nil
+        }
+
+        return page.selection(from: start, to: end)
+    }
+
+    @discardableResult
+    private func addUnderlineAnnotations(
+        for selection: PDFSelection,
+        style: AnnotationStyle,
+        tool: AnnotationTool,
+        tracksAnnotations: Bool
+    ) -> [PDFAnnotationUndoItem] {
+        let lineSelections = selection.selectionsByLine()
+        let selectedLines = lineSelections.isEmpty ? [selection] : lineSelections
+        var addedItems: [PDFAnnotationUndoItem] = []
+
+        for lineSelection in selectedLines {
+            for page in lineSelection.pages {
+                let textBounds = lineSelection.bounds(for: page)
+                let bounds = textBounds.insetBy(dx: -1, dy: 0)
+
+                guard bounds.width > 0, bounds.height > 0 else {
+                    continue
+                }
+
+                let underlineLineWidth = tool == .highlighter ? max(textBounds.height * 1.02, 1) : style.lineWidth
+                let underlineY = tool == .highlighter
+                    ? bounds.midY
+                    : bounds.minY + max(style.lineWidth, 1)
+                let points = [
+                    CGPoint(x: bounds.minX, y: underlineY),
+                    CGPoint(x: bounds.maxX, y: underlineY)
+                ]
+                let annotation = tool == .highlighter
+                    ? makeHighlighterUnderlineAnnotation(
+                        page: page,
+                        bounds: bounds,
+                        points: points,
+                        color: style.color,
+                        lineWidth: underlineLineWidth
+                    )
+                    : makeInkAnnotation(
+                        page: page,
+                        points: points,
+                        color: style.color,
+                        lineWidth: underlineLineWidth
+                    )
+
+                page.addAnnotation(annotation)
+                if tracksAnnotations {
+                    trackedInkStrokes[ObjectIdentifier(annotation)] = TrackedInkStroke(
+                        page: page,
+                        annotation: annotation,
+                        points: points,
+                        color: style.color,
+                        lineWidth: underlineLineWidth
+                    )
+                }
+                addedItems.append(PDFAnnotationUndoItem(
+                    page: page,
+                    annotation: annotation
+                ))
+            }
+        }
+
+        return addedItems
     }
 
     private func refreshActivePenAnnotation() {
@@ -2601,6 +2712,34 @@ final class TrackingPDFView: PDFView {
         return annotation
     }
 
+    private func makeHighlighterUnderlineAnnotation(
+        page: PDFPage,
+        bounds: CGRect,
+        points: [CGPoint],
+        color: NSColor,
+        lineWidth: CGFloat
+    ) -> PDFAnnotation {
+        let underlineRect = CGRect(
+            x: bounds.minX,
+            y: bounds.midY - lineWidth / 2,
+            width: bounds.width,
+            height: lineWidth
+        )
+        let annotation = PDFAnnotation(
+            bounds: underlineRect,
+            forType: .square,
+            withProperties: nil
+        )
+        annotation.color = .clear
+        annotation.interiorColor = color
+
+        let border = PDFBorder()
+        border.lineWidth = 0
+        annotation.border = border
+        annotation.contents = serializedInkStroke(points: points, lineWidth: lineWidth)
+        return annotation
+    }
+
     func rebuildTrackedInkStrokes() {
         trackedInkStrokes = [:]
 
@@ -2633,8 +2772,46 @@ final class TrackingPDFView: PDFView {
             page: page,
             annotation: annotation,
             points: parsed.points,
-            color: annotation.color,
+            color: annotation.interiorColor ?? annotation.color,
             lineWidth: parsed.lineWidth
+        )
+    }
+
+    private func isHighlighterUnderlineStroke(_ stroke: TrackedInkStroke) -> Bool {
+        guard stroke.annotation.interiorColor != nil,
+              stroke.annotation.border?.lineWidth == 0,
+              stroke.points.count >= 2 else {
+            return false
+        }
+
+        let bounds = stroke.annotation.bounds
+        return abs(bounds.height - stroke.lineWidth) <= max(1, stroke.lineWidth * 0.12)
+    }
+
+    private func makeHighlighterUnderlineSegmentAnnotation(
+        page: PDFPage,
+        sourceStroke: TrackedInkStroke,
+        points: [CGPoint]
+    ) -> PDFAnnotation {
+        let segmentBounds = boundingRect(for: points)
+        let sourceBounds = sourceStroke.annotation.bounds
+        let rect = CGRect(
+            x: segmentBounds.minX,
+            y: sourceBounds.midY - sourceStroke.lineWidth / 2,
+            width: max(segmentBounds.width, 0.01),
+            height: sourceStroke.lineWidth
+        )
+        let segmentPoints = [
+            CGPoint(x: rect.minX, y: sourceBounds.midY),
+            CGPoint(x: rect.maxX, y: sourceBounds.midY)
+        ]
+
+        return makeHighlighterUnderlineAnnotation(
+            page: page,
+            bounds: rect,
+            points: segmentPoints,
+            color: sourceStroke.color,
+            lineWidth: sourceStroke.lineWidth
         )
     }
 
@@ -2742,12 +2919,18 @@ final class TrackingPDFView: PDFView {
             var addedStrokes: [TrackedInkStroke] = []
 
             for segment in remainingSegments where segment.count >= 2 {
-                let annotation = makeInkAnnotation(
-                    page: page,
-                    points: segment,
-                    color: stroke.color,
-                    lineWidth: stroke.lineWidth
-                )
+                let annotation = isHighlighterUnderlineStroke(stroke)
+                    ? makeHighlighterUnderlineSegmentAnnotation(
+                        page: page,
+                        sourceStroke: stroke,
+                        points: segment
+                    )
+                    : makeInkAnnotation(
+                        page: page,
+                        points: segment,
+                        color: stroke.color,
+                        lineWidth: stroke.lineWidth
+                    )
                 page.addAnnotation(annotation)
                 let addedStroke = TrackedInkStroke(
                     page: page,
@@ -3373,7 +3556,8 @@ final class TrackingPDFView: PDFView {
     }
 
     private func makePenCursor() -> NSCursor {
-        let size = NSSize(width: 4.8, height: 4.8)
+        let diameter: CGFloat = selectedAnnotationTool == .highlighter ? 4.8 * 1.3 : 4.8
+        let size = NSSize(width: diameter, height: diameter)
         let image = NSImage(size: size)
 
         image.lockFocus()

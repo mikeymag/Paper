@@ -411,7 +411,6 @@ struct AnnotationOptionsBarView: View {
     private func highlighterModeButton(_ mode: PenMode) -> some View {
         Button {
             selectedHighlighterMode = mode
-            suppressNextPDFClick()
             onSettingsChanged()
         } label: {
             PenModeIconView(
@@ -431,7 +430,10 @@ struct AnnotationOptionsBarView: View {
             suppressNextPDFClick()
             isShowingHighlighterOpacityPopover = true
         } label: {
-            HighlighterOpacityIconView(opacity: highlighterOpacity)
+            HighlighterOpacityIconView(
+                color: currentHighlighterDisplayColor,
+                opacity: highlighterOpacity
+            )
                 .frame(width: 28.8, height: 28.8)
                 .contentShape(Rectangle())
         }
@@ -443,6 +445,7 @@ struct AnnotationOptionsBarView: View {
         ) {
             HighlighterOpacityPickerPopover(
                 opacity: $highlighterOpacity,
+                color: currentHighlighterDisplayColor,
                 updateOpacity: {
                     updateHighlighterStyle()
                     suppressNextPDFClick()
@@ -561,6 +564,14 @@ struct AnnotationOptionsBarView: View {
         updateHighlighterStyle()
     }
 
+    private var currentHighlighterDisplayColor: Color {
+        guard highlighterColorSlots.indices.contains(selectedHighlighterColorIndex) else {
+            return Color(nsColor: AnnotationStyle.defaultHighlighterColorSlots[0])
+        }
+
+        return Color(nsColor: highlighterColorSlots[selectedHighlighterColorIndex])
+    }
+
     private func selectPenLineWidth(_ index: Int) {
         selectedPenLineWidthIndex = index
         updatePenLineWidth()
@@ -596,7 +607,7 @@ struct AnnotationOptionsBarView: View {
             return
         }
 
-        highlighterLineWidths[index] = min(max(lineWidth, 0.4), 10)
+        highlighterLineWidths[index] = min(max(lineWidth, 1.2), 18)
     }
 
     private func lineWidthDotDiameter(for index: Int) -> CGFloat {
@@ -921,6 +932,7 @@ private struct GeometricShapeIconView: View {
 }
 
 private struct HighlighterOpacityIconView: View {
+    let color: Color
     let opacity: CGFloat
 
     var body: some View {
@@ -937,7 +949,7 @@ private struct HighlighterOpacityIconView: View {
                     .frame(width: circleSize, height: circleSize)
                     .overlay(
                         Circle()
-                            .fill(Color.yellow.opacity(opacity))
+                            .fill(color.opacity(opacity))
                     )
                     .overlay(
                         Circle()
@@ -1014,12 +1026,14 @@ private struct PenColorPickerPopover: View {
 private struct HighlighterOpacityPickerPopover: View {
     @Binding var opacity: CGFloat
 
+    let color: Color
     let updateOpacity: () -> Void
 
     var body: some View {
         HStack(spacing: 16.8) {
             HighlighterOpacitySlider(
                 opacity: $opacity,
+                color: color,
                 updateOpacity: updateOpacity
             )
             .frame(width: 180, height: 40.8)
@@ -1029,7 +1043,7 @@ private struct HighlighterOpacityPickerPopover: View {
                 .frame(width: 30, height: 30)
                 .overlay(
                     Circle()
-                        .fill(Color.yellow.opacity(opacity))
+                        .fill(color.opacity(opacity))
                 )
                 .overlay(
                     Circle()
@@ -1045,6 +1059,7 @@ private struct HighlighterOpacityPickerPopover: View {
 private struct HighlighterOpacitySlider: View {
     @Binding var opacity: CGFloat
 
+    let color: Color
     let updateOpacity: () -> Void
 
     var body: some View {
@@ -1058,8 +1073,8 @@ private struct HighlighterOpacitySlider: View {
             ZStack(alignment: .leading) {
                 LinearGradient(
                     colors: [
-                        Color.yellow.opacity(0.12),
-                        Color.yellow.opacity(0.9)
+                        color.opacity(0.12),
+                        color.opacity(0.9)
                     ],
                     startPoint: .leading,
                     endPoint: .trailing
@@ -1367,7 +1382,7 @@ private struct HighlighterLineWidthSlider: View {
             let knobDiameter: CGFloat = 19.8
             let knobRadius = knobDiameter / 2
             let usableWidth = max(width - knobDiameter, 1)
-            let normalized = (lineWidth - 0.4) / (10 - 0.4)
+            let normalized = (lineWidth - 1.2) / (18 - 1.2)
             let x = knobRadius + min(max(normalized, 0), 1) * usableWidth
 
             ZStack(alignment: .leading) {
@@ -1390,7 +1405,7 @@ private struct HighlighterLineWidthSlider: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         let normalized = min(max((value.location.x - knobRadius) / usableWidth, 0), 1)
-                        lineWidth = 0.4 + normalized * (10 - 0.4)
+                        lineWidth = 1.2 + normalized * (18 - 1.2)
                         updateLineWidth()
                     }
             )
