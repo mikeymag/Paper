@@ -19,6 +19,10 @@ struct AnnotationOptionsBarView: View {
     @Binding var selectedHighlighterLineWidthIndex: Int
     @Binding var selectedHighlighterMode: PenMode
     @Binding var highlighterOpacity: CGFloat
+    @Binding var textBoxStyle: TextBoxStyle
+    @Binding var textBoxColorSlots: [NSColor]
+    @Binding var selectedTextBoxColorIndex: Int
+    @Binding var textBoxFontSize: CGFloat
     @Binding var selectedPenColorIndex: Int
     @Binding var selectedPenLineWidthIndex: Int
     @Binding var selectedPenMode: PenMode
@@ -35,11 +39,13 @@ struct AnnotationOptionsBarView: View {
     @State private var colorPickerBrightness: CGFloat = 1
     @State private var activeColorPickerIndex: Int?
     @State private var activeHighlighterColorPickerIndex: Int?
+    @State private var activeTextBoxColorPickerIndex: Int?
     @State private var activeLineWidthPopoverIndex: Int?
     @State private var activeHighlighterLineWidthPopoverIndex: Int?
     @State private var activeEraserDiameterPopoverIndex: Int?
     @State private var isShowingGeometricShapePopover: Bool = false
     @State private var isShowingHighlighterOpacityPopover: Bool = false
+    @State private var isShowingTextBoxFontSizePopover: Bool = false
 
     var body: some View {
         if selectedAnnotationTool.showsOptionsBar {
@@ -53,6 +59,9 @@ struct AnnotationOptionsBarView: View {
 
                 case .highlighter:
                     highlighterOptionsView
+
+                case .textBox:
+                    textBoxOptionsView
 
                 default:
                     EmptyView()
@@ -157,6 +166,23 @@ struct AnnotationOptionsBarView: View {
                 .padding(.horizontal, 2.0)
 
             highlighterOpacityButton
+        }
+    }
+
+    private var textBoxOptionsView: some View {
+        HStack(spacing: 12.2) {
+            HStack(spacing: 10.4) {
+                ForEach(textBoxColorSlots.indices, id: \.self) { index in
+                    textBoxColorDot(index: index)
+                }
+            }
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.22))
+                .frame(width: 1.2, height: 28.8)
+                .padding(.horizontal, 2.0)
+
+            textBoxFontSizeButton
         }
     }
 
@@ -455,6 +481,85 @@ struct AnnotationOptionsBarView: View {
         }
     }
 
+    private func textBoxColorDot(index: Int) -> some View {
+        Button {
+            if selectedTextBoxColorIndex == index {
+                prepareColorPickerFromTextBoxSlot(index)
+                suppressNextPDFClick()
+                activeTextBoxColorPickerIndex = index
+            } else {
+                selectTextBoxColor(index)
+            }
+        } label: {
+            Circle()
+                .fill(Color(nsColor: textBoxColorSlots[index]))
+                .frame(
+                    width: selectedTextBoxColorIndex == index ? 24 : 17.3,
+                    height: selectedTextBoxColorIndex == index ? 24 : 17.3
+                )
+                .overlay(
+                    Circle()
+                        .stroke(Color.primary.opacity(0.18), lineWidth: 0.6)
+                )
+                .frame(width: 28.8, height: 28.8)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("文本颜色")
+        .popover(
+            isPresented: Binding(
+                get: { activeTextBoxColorPickerIndex == index },
+                set: { isPresented in
+                    if !isPresented, activeTextBoxColorPickerIndex == index {
+                        activeTextBoxColorPickerIndex = nil
+                    }
+                }
+            ),
+            arrowEdge: .bottom
+        ) {
+            PenColorPickerPopover(
+                hue: $colorPickerHue,
+                saturation: $colorPickerSaturation,
+                brightness: $colorPickerBrightness,
+                selectedColor: selectedPickerColor,
+                updateColor: {
+                    applyTextBoxPickerColor()
+                    suppressNextPDFClick()
+                }
+            )
+        }
+    }
+
+    private var textBoxFontSizeButton: some View {
+        Button {
+            suppressNextPDFClick()
+            isShowingTextBoxFontSizePopover = true
+        } label: {
+            TextBoxFontSizeIconView(
+                color: Color(nsColor: textBoxStyle.color),
+                fontSize: textBoxFontSize
+            )
+            .frame(width: 28.8, height: 28.8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("字号")
+        .popover(
+            isPresented: $isShowingTextBoxFontSizePopover,
+            arrowEdge: .top
+        ) {
+            TextBoxFontSizePickerPopover(
+                fontSize: $textBoxFontSize,
+                color: Color(nsColor: textBoxStyle.color),
+                updateFontSize: {
+                    updateTextBoxStyle()
+                    suppressNextPDFClick()
+                    onSettingsChanged()
+                }
+            )
+        }
+    }
+
     private func lineWidthDot(index: Int) -> some View {
         Button {
             if selectedPenLineWidthIndex == index {
@@ -562,6 +667,24 @@ struct AnnotationOptionsBarView: View {
         }
 
         updateHighlighterStyle()
+    }
+
+    private func selectTextBoxColor(_ index: Int) {
+        selectedTextBoxColorIndex = index
+        updateTextBoxStyle()
+        onSettingsChanged()
+    }
+
+    private func updateTextBoxStyle() {
+        guard textBoxColorSlots.indices.contains(selectedTextBoxColorIndex) else {
+            return
+        }
+
+        textBoxFontSize = min(max((textBoxFontSize * 2).rounded() / 2, 4), 25)
+        textBoxStyle = TextBoxStyle(
+            color: textBoxColorSlots[selectedTextBoxColorIndex],
+            fontSize: textBoxFontSize
+        )
     }
 
     private var currentHighlighterDisplayColor: Color {
@@ -747,6 +870,23 @@ struct AnnotationOptionsBarView: View {
         colorPickerBrightness = brightness
     }
 
+    private func prepareColorPickerFromTextBoxSlot(_ index: Int) {
+        guard textBoxColorSlots.indices.contains(index) else {
+            return
+        }
+
+        let color = textBoxColorSlots[index].usingColorSpace(.deviceRGB) ?? .systemRed
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        var brightness: CGFloat = 0
+        var alpha: CGFloat = 0
+        color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+
+        colorPickerHue = hue
+        colorPickerSaturation = saturation
+        colorPickerBrightness = brightness
+    }
+
     private func applyPickerColor() {
         let colorIndex = colorSlotIndexForPicker()
 
@@ -768,6 +908,18 @@ struct AnnotationOptionsBarView: View {
 
         highlighterColorSlots[activeHighlighterColorPickerIndex] = selectedPickerColor
         updateHighlighterStyle()
+        suppressNextPDFClick()
+        onSettingsChanged()
+    }
+
+    private func applyTextBoxPickerColor() {
+        guard let activeTextBoxColorPickerIndex,
+              textBoxColorSlots.indices.contains(activeTextBoxColorPickerIndex) else {
+            return
+        }
+
+        textBoxColorSlots[activeTextBoxColorPickerIndex] = selectedPickerColor
+        updateTextBoxStyle()
         suppressNextPDFClick()
         onSettingsChanged()
     }
@@ -955,6 +1107,33 @@ private struct HighlighterOpacityIconView: View {
                         Circle()
                             .stroke(Color.primary.opacity(0.46), lineWidth: 1.2)
                     )
+            }
+        }
+    }
+}
+
+private struct TextBoxFontSizeIconView: View {
+    let color: Color
+    let fontSize: CGFloat
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = min(geometry.size.width, geometry.size.height)
+            let normalized = (min(max(fontSize, 4), 25) - 4) / 21
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color.clear)
+
+                Text("A")
+                    .font(.system(size: size * (0.42 + normalized * 0.36), weight: .semibold, design: .serif))
+                    .foregroundColor(color)
+                    .position(x: size * 0.48, y: size * 0.52)
+
+                Text("T")
+                    .font(.system(size: size * 0.30, weight: .medium, design: .serif))
+                    .foregroundColor(color.opacity(0.62))
+                    .position(x: size * 0.70, y: size * 0.34)
             }
         }
     }
@@ -1195,6 +1374,24 @@ private struct HighlighterLineWidthPickerPopover: View {
     }
 }
 
+private struct TextBoxFontSizePickerPopover: View {
+    @Binding var fontSize: CGFloat
+
+    let color: Color
+    let updateFontSize: () -> Void
+
+    var body: some View {
+        TextBoxFontSizeSlider(
+            fontSize: $fontSize,
+            color: color,
+            updateFontSize: updateFontSize
+        )
+        .frame(width: 180, height: 56)
+        .padding(.horizontal, 16.8)
+        .padding(.vertical, 14.4)
+    }
+}
+
 private struct EraserModeIconView: View {
     let mode: EraserMode
     let isSelected: Bool
@@ -1407,6 +1604,57 @@ private struct HighlighterLineWidthSlider: View {
                         let normalized = min(max((value.location.x - knobRadius) / usableWidth, 0), 1)
                         lineWidth = 1.2 + normalized * (18 - 1.2)
                         updateLineWidth()
+                    }
+            )
+        }
+    }
+}
+
+private struct TextBoxFontSizeSlider: View {
+    @Binding var fontSize: CGFloat
+
+    let color: Color
+    let updateFontSize: () -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let knobDiameter: CGFloat = 19.8
+            let knobRadius = knobDiameter / 2
+            let usableWidth = max(width - knobDiameter, 1)
+            let clampedFontSize = min(max((fontSize * 2).rounded() / 2, 4), 25)
+            let normalized = (clampedFontSize - 4) / (25 - 4)
+            let x = knobRadius + normalized * usableWidth
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.22))
+                    .frame(height: 4.8)
+                    .padding(.horizontal, knobRadius)
+                    .position(x: width / 2, y: geometry.size.height * 0.38)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: knobDiameter, height: knobDiameter)
+                    .overlay(
+                        Circle()
+                            .stroke(Color.primary.opacity(0.28), lineWidth: 0.8)
+                    )
+                    .position(x: x, y: geometry.size.height * 0.38)
+
+                Text("\(clampedFontSize, specifier: "%.1f")pt")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(color.opacity(0.86))
+                    .frame(width: 48)
+                    .position(x: x, y: geometry.size.height * 0.76)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let normalized = min(max((value.location.x - knobRadius) / usableWidth, 0), 1)
+                        fontSize = ((4 + normalized * (25 - 4)) * 2).rounded() / 2
+                        updateFontSize()
                     }
             )
         }

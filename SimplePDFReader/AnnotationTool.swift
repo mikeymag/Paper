@@ -65,6 +65,22 @@ struct AnnotationStyle {
     ]
 }
 
+struct TextBoxStyle {
+    var color: NSColor
+    var fontSize: CGFloat
+
+    static let defaultColorSlots: [NSColor] = [
+        .systemRed,
+        .systemBlue,
+        .black
+    ]
+
+    static let defaultStyle = TextBoxStyle(
+        color: .systemRed,
+        fontSize: 10
+    )
+}
+
 enum PenMode {
     case freehand
     case textUnderline
@@ -101,11 +117,14 @@ struct AnnotationSettings {
     var highlighterColorSlots: [NSColor]
     var highlighterLineWidths: [CGFloat]
     var highlighterOpacity: CGFloat
+    var textBoxColorSlots: [NSColor]
+    var textBoxFontSize: CGFloat
     var eraserDiameters: [CGFloat]
     var selectedPenColorIndex: Int
     var selectedPenLineWidthIndex: Int
     var selectedHighlighterColorIndex: Int
     var selectedHighlighterLineWidthIndex: Int
+    var selectedTextBoxColorIndex: Int
     var penMode: PenMode
     var highlighterMode: PenMode
     var selectedGeometricShape: GeometricShape
@@ -151,6 +170,17 @@ struct AnnotationSettings {
         )
     }
 
+    var textBoxStyle: TextBoxStyle {
+        guard !textBoxColorSlots.isEmpty else {
+            return .defaultStyle
+        }
+
+        return TextBoxStyle(
+            color: textBoxColorSlots[clampedSelectedTextBoxColorIndex],
+            fontSize: clampedTextBoxFontSize
+        )
+    }
+
     var clampedSelectedPenColorIndex: Int {
         guard !penColorSlots.isEmpty else {
             return 0
@@ -187,6 +217,18 @@ struct AnnotationSettings {
         min(max(highlighterOpacity, 0.05), 1)
     }
 
+    var clampedSelectedTextBoxColorIndex: Int {
+        guard !textBoxColorSlots.isEmpty else {
+            return 0
+        }
+
+        return min(max(selectedTextBoxColorIndex, 0), textBoxColorSlots.count - 1)
+    }
+
+    var clampedTextBoxFontSize: CGFloat {
+        min(max((textBoxFontSize * 2).rounded() / 2, 4), 25)
+    }
+
     var clampedSelectedEraserDiameterIndex: Int {
         guard !eraserDiameters.isEmpty else {
             return 0
@@ -201,11 +243,14 @@ struct AnnotationSettings {
         highlighterColorSlots: AnnotationStyle.defaultHighlighterColorSlots,
         highlighterLineWidths: AnnotationStyle.defaultHighlighterLineWidths,
         highlighterOpacity: 0.35,
+        textBoxColorSlots: TextBoxStyle.defaultColorSlots,
+        textBoxFontSize: TextBoxStyle.defaultStyle.fontSize,
         eraserDiameters: EraserStyle.defaultDiameters,
         selectedPenColorIndex: 0,
         selectedPenLineWidthIndex: 0,
         selectedHighlighterColorIndex: 0,
         selectedHighlighterLineWidthIndex: 0,
+        selectedTextBoxColorIndex: 0,
         penMode: .freehand,
         highlighterMode: .freehand,
         selectedGeometricShape: .rectangle,
@@ -242,6 +287,9 @@ struct AnnotationSettingsStore {
         let highlighterLineWidths = (dictionary["highlighterLineWidths"] as? [Any])?.compactMap {
             Self.cgFloat(from: $0)
         }
+        let textBoxColorSlots = (dictionary["textBoxColorSlots"] as? [[String: Any]])?.compactMap {
+            NSColor(dictionary: $0)
+        }
         let penMode = Self.penMode(from: dictionary["penMode"] as? String)
         let highlighterMode = Self.highlighterMode(from: dictionary["highlighterMode"] as? String)
         let selectedGeometricShape = Self.geometricShape(from: dictionary["selectedGeometricShape"] as? String)
@@ -253,11 +301,14 @@ struct AnnotationSettingsStore {
             highlighterColorSlots: highlighterColorSlots?.prefix(3).map { $0 } ?? AnnotationStyle.defaultHighlighterColorSlots,
             highlighterLineWidths: highlighterLineWidths?.prefix(2).map { Self.clampedHighlighterLineWidth($0) } ?? AnnotationStyle.defaultHighlighterLineWidths,
             highlighterOpacity: Self.cgFloat(from: dictionary["highlighterOpacity"] ?? 0.35) ?? 0.35,
+            textBoxColorSlots: textBoxColorSlots?.prefix(3).map { $0 } ?? TextBoxStyle.defaultColorSlots,
+            textBoxFontSize: Self.cgFloat(from: dictionary["textBoxFontSize"] ?? TextBoxStyle.defaultStyle.fontSize) ?? TextBoxStyle.defaultStyle.fontSize,
             eraserDiameters: eraserDiameters?.prefix(3).map { Self.clampedEraserDiameter($0) } ?? EraserStyle.defaultDiameters,
             selectedPenColorIndex: dictionary["selectedPenColorIndex"] as? Int ?? 0,
             selectedPenLineWidthIndex: dictionary["selectedPenLineWidthIndex"] as? Int ?? 0,
             selectedHighlighterColorIndex: dictionary["selectedHighlighterColorIndex"] as? Int ?? 0,
             selectedHighlighterLineWidthIndex: dictionary["selectedHighlighterLineWidthIndex"] as? Int ?? 0,
+            selectedTextBoxColorIndex: dictionary["selectedTextBoxColorIndex"] as? Int ?? 0,
             penMode: penMode,
             highlighterMode: highlighterMode,
             selectedGeometricShape: selectedGeometricShape,
@@ -271,11 +322,14 @@ struct AnnotationSettingsStore {
             highlighterColorSlots: Self.normalizedHighlighterColorSlots(settings.highlighterColorSlots),
             highlighterLineWidths: settings.highlighterLineWidths.count == 2 ? settings.highlighterLineWidths : AnnotationStyle.defaultHighlighterLineWidths,
             highlighterOpacity: settings.clampedHighlighterOpacity,
+            textBoxColorSlots: Self.normalizedTextBoxColorSlots(settings.textBoxColorSlots),
+            textBoxFontSize: settings.clampedTextBoxFontSize,
             eraserDiameters: settings.eraserDiameters.count == 3 ? settings.eraserDiameters : EraserStyle.defaultDiameters,
             selectedPenColorIndex: settings.clampedSelectedPenColorIndex,
             selectedPenLineWidthIndex: settings.clampedSelectedPenLineWidthIndex,
             selectedHighlighterColorIndex: settings.clampedSelectedHighlighterColorIndex,
             selectedHighlighterLineWidthIndex: settings.clampedSelectedHighlighterLineWidthIndex,
+            selectedTextBoxColorIndex: settings.clampedSelectedTextBoxColorIndex,
             penMode: settings.penMode,
             highlighterMode: settings.highlighterMode,
             selectedGeometricShape: settings.selectedGeometricShape,
@@ -297,6 +351,9 @@ struct AnnotationSettingsStore {
         selectedHighlighterLineWidthIndex: Int,
         highlighterMode: PenMode,
         highlighterOpacity: CGFloat,
+        textBoxColorSlots: [NSColor],
+        textBoxFontSize: CGFloat,
+        selectedTextBoxColorIndex: Int,
         eraserDiameters: [CGFloat],
         selectedEraserDiameterIndex: Int,
         eraserMode: EraserMode
@@ -307,11 +364,14 @@ struct AnnotationSettingsStore {
             highlighterColorSlots: Self.normalizedHighlighterColorSlots(highlighterColorSlots),
             highlighterLineWidths: highlighterLineWidths.count == 2 ? highlighterLineWidths.map { Self.clampedHighlighterLineWidth($0) } : AnnotationStyle.defaultHighlighterLineWidths,
             highlighterOpacity: min(max(highlighterOpacity, 0.05), 1),
+            textBoxColorSlots: Self.normalizedTextBoxColorSlots(textBoxColorSlots),
+            textBoxFontSize: Self.clampedTextBoxFontSize(textBoxFontSize),
             eraserDiameters: eraserDiameters.count == 3 ? eraserDiameters.map { Self.clampedEraserDiameter($0) } : EraserStyle.defaultDiameters,
             selectedPenColorIndex: selectedPenColorIndex,
             selectedPenLineWidthIndex: selectedPenLineWidthIndex,
             selectedHighlighterColorIndex: selectedHighlighterColorIndex,
             selectedHighlighterLineWidthIndex: selectedHighlighterLineWidthIndex,
+            selectedTextBoxColorIndex: selectedTextBoxColorIndex,
             penMode: penMode,
             highlighterMode: highlighterMode,
             selectedGeometricShape: selectedGeometricShape,
@@ -325,11 +385,14 @@ struct AnnotationSettingsStore {
             "highlighterColorSlots": settings.highlighterColorSlots.map { $0.dictionaryRepresentation },
             "highlighterLineWidths": settings.highlighterLineWidths.map { Double($0) },
             "highlighterOpacity": Double(settings.clampedHighlighterOpacity),
+            "textBoxColorSlots": settings.textBoxColorSlots.map { $0.dictionaryRepresentation },
+            "textBoxFontSize": Double(settings.clampedTextBoxFontSize),
             "eraserDiameters": settings.eraserDiameters.map { Double($0) },
             "selectedPenColorIndex": settings.clampedSelectedPenColorIndex,
             "selectedPenLineWidthIndex": settings.clampedSelectedPenLineWidthIndex,
             "selectedHighlighterColorIndex": settings.clampedSelectedHighlighterColorIndex,
             "selectedHighlighterLineWidthIndex": settings.clampedSelectedHighlighterLineWidthIndex,
+            "selectedTextBoxColorIndex": settings.clampedSelectedTextBoxColorIndex,
             "penMode": Self.string(from: settings.penMode),
             "highlighterMode": Self.string(from: settings.highlighterMode),
             "selectedGeometricShape": Self.string(from: settings.selectedGeometricShape),
@@ -361,6 +424,20 @@ struct AnnotationSettingsStore {
         }
 
         return slots
+    }
+
+    private static func normalizedTextBoxColorSlots(_ colorSlots: [NSColor]) -> [NSColor] {
+        var slots = Array(colorSlots.prefix(3))
+
+        while slots.count < 3 {
+            slots.append(TextBoxStyle.defaultColorSlots[slots.count])
+        }
+
+        return slots
+    }
+
+    private static func clampedTextBoxFontSize(_ fontSize: CGFloat) -> CGFloat {
+        min(max((fontSize * 2).rounded() / 2, 4), 25)
     }
 
     private static func clampedHighlighterLineWidth(_ lineWidth: CGFloat) -> CGFloat {

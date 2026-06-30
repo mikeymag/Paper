@@ -43,6 +43,10 @@ struct ContentView: View {
     @State private var selectedHighlighterLineWidthIndex: Int = 0
     @State private var selectedHighlighterMode: PenMode = .freehand
     @State private var highlighterOpacity: CGFloat = 0.35
+    @State private var textBoxStyle: TextBoxStyle = .defaultStyle
+    @State private var textBoxColorSlots: [NSColor] = TextBoxStyle.defaultColorSlots
+    @State private var selectedTextBoxColorIndex: Int = 0
+    @State private var textBoxFontSize: CGFloat = TextBoxStyle.defaultStyle.fontSize
     @State private var selectedPenColorIndex: Int = 0
     @State private var selectedPenLineWidthIndex: Int = 0
     @State private var selectedPenMode: PenMode = .freehand
@@ -68,6 +72,10 @@ struct ContentView: View {
         _selectedHighlighterLineWidthIndex = State(initialValue: annotationSettings.clampedSelectedHighlighterLineWidthIndex)
         _selectedHighlighterMode = State(initialValue: annotationSettings.highlighterMode)
         _highlighterOpacity = State(initialValue: annotationSettings.clampedHighlighterOpacity)
+        _textBoxStyle = State(initialValue: annotationSettings.textBoxStyle)
+        _textBoxColorSlots = State(initialValue: annotationSettings.textBoxColorSlots)
+        _selectedTextBoxColorIndex = State(initialValue: annotationSettings.clampedSelectedTextBoxColorIndex)
+        _textBoxFontSize = State(initialValue: annotationSettings.clampedTextBoxFontSize)
         _selectedPenColorIndex = State(initialValue: annotationSettings.clampedSelectedPenColorIndex)
         _selectedPenLineWidthIndex = State(initialValue: annotationSettings.clampedSelectedPenLineWidthIndex)
         _selectedPenMode = State(initialValue: annotationSettings.penMode)
@@ -99,6 +107,10 @@ struct ContentView: View {
                 selectedHighlighterLineWidthIndex: $selectedHighlighterLineWidthIndex,
                 selectedHighlighterMode: $selectedHighlighterMode,
                 highlighterOpacity: $highlighterOpacity,
+                textBoxStyle: $textBoxStyle,
+                textBoxColorSlots: $textBoxColorSlots,
+                selectedTextBoxColorIndex: $selectedTextBoxColorIndex,
+                textBoxFontSize: $textBoxFontSize,
                 selectedPenColorIndex: $selectedPenColorIndex,
                 selectedPenLineWidthIndex: $selectedPenLineWidthIndex,
                 selectedPenMode: $selectedPenMode,
@@ -129,6 +141,7 @@ struct ContentView: View {
                         highlighterMode: selectedHighlighterMode,
                         selectedGeometricShape: selectedGeometricShape,
                         eraserStyle: eraserStyle,
+                        textBoxStyle: textBoxStyle,
                         onDocumentModified: markPDFAsModified
                     ) { previousPageNumber, currentPageNumber in
                         rememberPageChange(
@@ -389,6 +402,9 @@ struct ContentView: View {
             selectedHighlighterLineWidthIndex: selectedHighlighterLineWidthIndex,
             highlighterMode: selectedHighlighterMode,
             highlighterOpacity: highlighterOpacity,
+            textBoxColorSlots: textBoxColorSlots,
+            textBoxFontSize: textBoxFontSize,
+            selectedTextBoxColorIndex: selectedTextBoxColorIndex,
             eraserDiameters: eraserDiameters,
             selectedEraserDiameterIndex: selectedEraserDiameterIndex,
             eraserMode: eraserStyle.mode

@@ -112,6 +112,29 @@ struct HighlighterToolIconView: View {
     }
 }
 
+struct TextBoxToolIconView: View {
+    let isSelected: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = min(geometry.size.width, geometry.size.height)
+            let color = isSelected ? Color.blue.opacity(0.62) : Color.gray.opacity(0.84)
+
+            ZStack {
+                Path { path in
+                    path.move(to: CGPoint(x: size * 0.23, y: size * 0.22))
+                    path.addLine(to: CGPoint(x: size * 0.77, y: size * 0.22))
+                    path.move(to: CGPoint(x: size * 0.50, y: size * 0.22))
+                    path.addLine(to: CGPoint(x: size * 0.50, y: size * 0.80))
+                }
+                .stroke(color, style: StrokeStyle(lineWidth: size * 0.105, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: size, height: size)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
 private struct HighlighterBodyShape: Shape {
     func path(in rect: CGRect) -> Path {
         let radius = rect.width * 0.12

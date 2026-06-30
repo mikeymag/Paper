@@ -23,6 +23,7 @@ struct PDFKitView: NSViewRepresentable {
     let highlighterMode: PenMode
     let selectedGeometricShape: GeometricShape
     let eraserStyle: EraserStyle
+    let textBoxStyle: TextBoxStyle
     let onDocumentModified: () -> Void
     let onPageChanged: (Int, Int) -> Void
 
@@ -41,6 +42,7 @@ struct PDFKitView: NSViewRepresentable {
         pdfView.highlighterMode = highlighterMode
         pdfView.selectedGeometricShape = selectedGeometricShape
         pdfView.eraserStyle = eraserStyle
+        pdfView.textBoxStyle = textBoxStyle
         pdfView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
         pdfView.onDocumentModified = onDocumentModified
         pdfView.onNavigationJump = { previousPageNumber, currentPageNumber in
@@ -96,6 +98,7 @@ struct PDFKitView: NSViewRepresentable {
             trackingPDFView.highlighterMode = highlighterMode
             trackingPDFView.selectedGeometricShape = selectedGeometricShape
             trackingPDFView.eraserStyle = eraserStyle
+            trackingPDFView.textBoxStyle = textBoxStyle
             trackingPDFView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
             trackingPDFView.onDocumentModified = onDocumentModified
         }
@@ -229,7 +232,7 @@ struct PDFKitView: NSViewRepresentable {
     }
 }
 
-final class TrackingPDFView: PDFView {
+final class TrackingPDFView: PDFView, NSTextViewDelegate {
     override var acceptsFirstResponder: Bool {
         true
     }
@@ -279,11 +282,18 @@ final class TrackingPDFView: PDFView {
             window?.invalidateCursorRects(for: self)
         }
     }
+    var textBoxStyle: TextBoxStyle = .defaultStyle {
+        didSet {
+            updateAnnotationCursor()
+            window?.invalidateCursorRects(for: self)
+        }
+    }
     var selectedAnnotationTool: AnnotationTool = .browse {
         didSet {
             if oldValue != selectedAnnotationTool {
                 suppressNextPenDrawingClick?.wrappedValue = false
                 clearAnnotationSelection()
+                finishTextInputIfNeeded()
             }
 
             if selectedAnnotationTool != .pen {
@@ -299,7 +309,7 @@ final class TrackingPDFView: PDFView {
                 finishEraserUndoGroup()
             }
 
-            if isAnnotationDrawingTool || selectedAnnotationTool == .eraser {
+            if isAnnotationDrawingTool || selectedAnnotationTool == .eraser || selectedAnnotationTool == .textBox {
                 clearSelection()
                 updateAnnotationCursor()
             } else {
@@ -334,6 +344,19 @@ final class TrackingPDFView: PDFView {
     private var activeEllipseInteraction: GeometricEllipseInteraction?
     private var activeGeometricArrow: EditableGeometricArrow?
     private var activeArrowInteraction: GeometricArrowInteraction?
+    private var activeTextBox: EditableTextBox?
+    private var activeTextBoxInteraction: TextBoxInteraction?
+    private var activeTextView: NSTextView?
+    private var activeTextPage: PDFPage?
+    private var activeTextOrigin: CGPoint?
+    private var activeTextStyle: TextBoxStyle?
+    private var activeTextMaxViewWidth: CGFloat?
+    private var activeTextPageWidth: CGFloat?
+    private var activeTextViewMaxY: CGFloat?
+    private var activeEditingTextAnnotation: PDFAnnotation?
+    private var activeEditingOriginalText: String?
+    private var activeEditingOriginalRect: CGRect?
+    private var activeEditingOriginalFontSize: CGFloat?
     private var browseSelectionStart: (page: PDFPage, point: CGPoint)?
     private var browseSelectionAnnotation: PDFAnnotation?
     private var selectedAnnotationStrokes: [TrackedInkStroke] = []
@@ -406,11 +429,13 @@ final class TrackingPDFView: PDFView {
             addCursorRect(bounds, cursor: makePenCursor())
         } else if selectedAnnotationTool == .eraser {
             addCursorRect(bounds, cursor: makeEraserCursor())
+        } else if selectedAnnotationTool == .textBox {
+            addCursorRect(bounds, cursor: makeTextBoxCursor())
         }
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser || selectedAnnotationTool == .textBox else {
             super.cursorUpdate(with: event)
             return
         }
@@ -419,7 +444,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser || selectedAnnotationTool == .textBox else {
             super.mouseEntered(with: event)
             return
         }
@@ -428,7 +453,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser || selectedAnnotationTool == .textBox else {
             super.mouseExited(with: event)
             return
         }
@@ -437,7 +462,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser || selectedAnnotationTool == .textBox else {
             super.mouseMoved(with: event)
             return
         }
@@ -446,6 +471,11 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if selectedAnnotationTool == .textBox {
+            handleTextBoxMouseDown(with: event)
+            return
+        }
+
         guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
             if handleBrowseMouseDown(with: event) {
                 return
@@ -480,6 +510,11 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if selectedAnnotationTool == .textBox {
+            handleTextBoxMouseDragged(with: event)
+            return
+        }
+
         guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
             if handleBrowseMouseDragged(with: event) {
                 return
@@ -507,6 +542,11 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if selectedAnnotationTool == .textBox {
+            handleTextBoxMouseUp(with: event)
+            return
+        }
+
         guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
             if handleBrowseMouseUp(with: event) {
                 return
@@ -821,6 +861,507 @@ final class TrackingPDFView: PDFView {
             addedStrokes: []
         ))
         onDocumentModified?()
+    }
+
+    private func handleTextBoxMouseDown(with event: NSEvent) {
+        if activeTextView != nil {
+            finishTextInputIfNeeded()
+            return
+        }
+
+        guard let drawingLocation = drawingLocation(for: event) else {
+            return
+        }
+
+        window?.makeFirstResponder(self)
+        updateAnnotationCursor()
+
+        if let textBox = editableTextBox(at: drawingLocation.point, on: drawingLocation.page) {
+            activeTextBox = textBox
+            activeTextBoxInteraction = .moving(startPoint: drawingLocation.point, originalRect: textBox.annotation.bounds, hasMoved: false)
+            return
+        }
+
+        finishActiveTextBoxEditing()
+        startTextInput(at: drawingLocation.point, on: drawingLocation.page)
+    }
+
+    private func handleTextBoxMouseDragged(with event: NSEvent) {
+        guard let drawingLocation = drawingLocation(for: event),
+              var textBox = activeTextBox,
+              drawingLocation.page === textBox.page,
+              let interaction = activeTextBoxInteraction else {
+            return
+        }
+
+        switch interaction {
+        case .moving(let startPoint, let originalRect, _):
+            let offset = CGSize(
+                width: drawingLocation.point.x - startPoint.x,
+                height: drawingLocation.point.y - startPoint.y
+            )
+            guard abs(offset.width) > 1 || abs(offset.height) > 1 else {
+                return
+            }
+            textBox.rect = originalRect.offsetBy(dx: offset.width, dy: offset.height)
+            textBox.annotation.bounds = textBox.rect
+            activeTextBoxInteraction = .moving(startPoint: startPoint, originalRect: originalRect, hasMoved: true)
+        }
+
+        activeTextBox = textBox
+    }
+
+    private func handleTextBoxMouseUp(with event: NSEvent) {
+        handleTextBoxMouseDragged(with: event)
+
+        guard let interaction = activeTextBoxInteraction,
+              let textBox = activeTextBox else {
+            return
+        }
+
+        activeTextBoxInteraction = nil
+
+        switch interaction {
+        case .moving(_, let originalRect, let hasMoved):
+            guard hasMoved else {
+                startTextInput(for: textBox)
+                return
+            }
+
+            guard originalRect != textBox.rect else {
+                return
+            }
+            annotationUndoStack.append(.changedTextBox(
+                page: textBox.page,
+                annotation: textBox.annotation,
+                oldRect: originalRect,
+                oldFontSize: textBox.fontSize,
+                newRect: textBox.rect,
+                newFontSize: textBox.fontSize
+            ))
+        }
+
+        onDocumentModified?()
+    }
+
+    private func startTextInput(at point: CGPoint, on page: PDFPage) {
+        finishActiveTextBoxEditing()
+
+        let style = textBoxStyle
+        let font = textInputFont(for: style)
+        let lineHeight = font.ascender - font.descender + font.leading
+        let viewPoint = convert(point, from: page)
+        let maxWidth = textInputMaxWidth(from: point, on: page)
+        let textView = NSTextView(
+            frame: NSRect(
+                x: viewPoint.x,
+                y: viewPoint.y - lineHeight - 4,
+                width: maxWidth,
+                height: lineHeight + 4
+            )
+        )
+
+        configureTextView(textView, style: style, font: font, maxWidth: maxWidth)
+
+        activeTextView = textView
+        activeTextPage = page
+        activeTextOrigin = point
+        activeTextStyle = style
+        activeTextMaxViewWidth = maxWidth
+        activeTextPageWidth = textInputPageWidth(from: point, on: page)
+        activeTextViewMaxY = viewPoint.y
+
+        installActiveTextView(textView)
+    }
+
+    private func startTextInput(for textBox: EditableTextBox) {
+        finishActiveTextBoxEditing()
+
+        let style = TextBoxStyle(color: textBox.color, fontSize: textBox.fontSize)
+        let font = textInputFont(for: style)
+        let origin = textOrigin(fromAnnotationRect: textBox.rect, fontSize: textBox.fontSize)
+        let viewPoint = convert(origin, from: textBox.page)
+        let maxWidth = max(textInputMaxWidth(from: origin, on: textBox.page), viewRect(forPageRect: textBox.rect, on: textBox.page).width)
+        let height = max(textInputHeight(for: textBox.text, font: font), initialTextInputHeight(for: font))
+        let textView = NSTextView(
+            frame: NSRect(
+                x: viewPoint.x,
+                y: viewPoint.y - height,
+                width: maxWidth,
+                height: height
+            )
+        )
+
+        configureTextView(textView, style: style, font: font, maxWidth: maxWidth)
+        textView.string = textBox.text
+        textBox.page.removeAnnotation(textBox.annotation)
+
+        activeTextView = textView
+        activeTextPage = textBox.page
+        activeTextOrigin = origin
+        activeTextStyle = style
+        activeTextMaxViewWidth = maxWidth
+        activeTextPageWidth = textInputPageWidth(from: origin, on: textBox.page)
+        activeTextViewMaxY = viewPoint.y
+        activeEditingTextAnnotation = textBox.annotation
+        activeEditingOriginalText = textBox.text
+        activeEditingOriginalRect = textBox.annotation.bounds
+        activeEditingOriginalFontSize = textBox.fontSize
+
+        installActiveTextView(textView)
+        resizeActiveTextViewToContent()
+        textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+    }
+
+    private func textInputFont(for style: TextBoxStyle) -> NSFont {
+        NSFont.systemFont(ofSize: style.fontSize * max(scaleFactor, 0.1))
+    }
+
+    private func initialTextInputHeight(for font: NSFont) -> CGFloat {
+        let lineHeight = font.ascender - font.descender + font.leading
+        return lineHeight + 4
+    }
+
+    private func textInputHeight(for text: String, font: NSFont) -> CGFloat {
+        let lineHeight = font.ascender - font.descender + font.leading
+        let lineCount = max(text.components(separatedBy: .newlines).count, 1)
+        return lineHeight * CGFloat(lineCount) + 4
+    }
+
+    private func configureTextView(_ textView: NSTextView, style: TextBoxStyle, font: NSFont, maxWidth: CGFloat) {
+        textView.delegate = self
+        textView.font = font
+        textView.textColor = style.color
+        textView.backgroundColor = .clear
+        textView.drawsBackground = false
+        textView.insertionPointColor = NSColor.systemBlue.withAlphaComponent(0.75)
+        textView.isRichText = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.textContainerInset = NSSize(width: 0, height: 0)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = false
+        textView.textContainer?.containerSize = NSSize(width: 100_000, height: CGFloat.greatestFiniteMagnitude)
+        textView.minSize = NSSize(width: maxWidth, height: font.ascender - font.descender + font.leading)
+        textView.maxSize = NSSize(width: maxWidth, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = []
+    }
+
+    private func installActiveTextView(_ textView: NSTextView) {
+        addSubview(textView)
+        window?.makeFirstResponder(textView)
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard notification.object as? NSTextView === activeTextView else {
+            return
+        }
+
+        resizeActiveTextViewToContent()
+    }
+
+    private func resizeActiveTextViewToContent() {
+        guard let textView = activeTextView,
+              let font = textView.font else {
+            return
+        }
+
+        let width = activeTextMaxViewWidth ?? textView.frame.width
+        let neededHeight = textInputHeight(for: textView.string, font: font)
+        let maxY = activeTextViewMaxY ?? textView.frame.maxY
+        textView.frame.size = NSSize(width: width, height: neededHeight)
+        textView.frame.origin.y = maxY - neededHeight
+    }
+
+    private func finishTextInputIfNeeded() {
+        guard let textView = activeTextView else {
+            return
+        }
+
+        let text = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let page = activeTextPage
+        let origin = activeTextOrigin
+        let style = activeTextStyle ?? textBoxStyle
+        let frame = committedTextFrame(for: textView)
+        let editingAnnotation = activeEditingTextAnnotation
+        let originalText = activeEditingOriginalText
+        let originalRect = activeEditingOriginalRect
+        let originalFontSize = activeEditingOriginalFontSize
+        let pageWidth = activeTextPageWidth
+
+        textView.removeFromSuperview()
+        activeTextView = nil
+        activeTextPage = nil
+        activeTextOrigin = nil
+        activeTextStyle = nil
+        activeTextMaxViewWidth = nil
+        activeTextPageWidth = nil
+        activeTextViewMaxY = nil
+        activeEditingTextAnnotation = nil
+        activeEditingOriginalText = nil
+        activeEditingOriginalRect = nil
+        activeEditingOriginalFontSize = nil
+
+        guard let page,
+              let origin else {
+            return
+        }
+
+        guard !text.isEmpty else {
+            if let editingAnnotation,
+               editingAnnotation.page == nil {
+                page.addAnnotation(editingAnnotation)
+            }
+            return
+        }
+
+        let rect = textAnnotationRect(
+            origin: origin,
+            text: textView.string,
+            style: style,
+            pageWidth: pageWidth ?? pageRect(forTextViewFrame: frame, fallbackOrigin: origin, on: page).width
+        )
+        if let editingAnnotation {
+            editingAnnotation.bounds = rect
+            editingAnnotation.contents = textView.string
+            editingAnnotation.font = NSFont.systemFont(ofSize: style.fontSize)
+            editingAnnotation.fontColor = style.color
+            page.addAnnotation(editingAnnotation)
+
+            if originalText != textView.string || originalRect != rect || originalFontSize != style.fontSize {
+                annotationUndoStack.append(.changedTextBoxContent(
+                    page: page,
+                    annotation: editingAnnotation,
+                    oldText: originalText ?? "",
+                    oldRect: originalRect ?? rect,
+                    oldFontSize: originalFontSize ?? style.fontSize,
+                    newText: textView.string,
+                    newRect: rect,
+                    newFontSize: style.fontSize
+                ))
+            }
+        } else {
+            let annotation = makeTextBoxAnnotation(page: page, rect: rect, text: textView.string, style: style)
+            page.addAnnotation(annotation)
+            annotationUndoStack.append(.addedAnnotations([PDFAnnotationUndoItem(page: page, annotation: annotation)]))
+        }
+        onDocumentModified?()
+    }
+
+    private func committedTextFrame(for textView: NSTextView) -> NSRect {
+        let font = textView.font ?? textInputFont(for: textBoxStyle)
+        let height = textInputHeight(for: textView.string, font: font)
+        let maxY = activeTextViewMaxY ?? textView.frame.maxY
+
+        return NSRect(
+            x: textView.frame.minX,
+            y: maxY - height,
+            width: textView.frame.width,
+            height: height
+        )
+    }
+
+    private func textAnnotationRect(origin: CGPoint, text: String, style: TextBoxStyle, pageWidth: CGFloat) -> CGRect {
+        let font = NSFont.systemFont(ofSize: style.fontSize)
+        let lineHeight = font.ascender - font.descender + font.leading
+        let lineCount = max(text.components(separatedBy: .newlines).count, 1)
+        let horizontalInset = max(3, style.fontSize * 0.24)
+        let topInset = max(4, style.fontSize * 0.42)
+        let bottomInset = max(5, style.fontSize * 0.55)
+        let height = lineHeight * CGFloat(lineCount) + topInset + bottomInset
+
+        return CGRect(
+            x: origin.x - horizontalInset,
+            y: origin.y + topInset - height,
+            width: max(pageWidth + horizontalInset * 2, 24),
+            height: height
+        )
+    }
+
+    private func textOrigin(fromAnnotationRect rect: CGRect, fontSize: CGFloat) -> CGPoint {
+        let horizontalInset = max(3, fontSize * 0.24)
+        let topInset = max(4, fontSize * 0.42)
+        return CGPoint(x: rect.minX + horizontalInset, y: rect.maxY - topInset)
+    }
+
+    private func pageRect(forTextViewFrame frame: NSRect, fallbackOrigin: CGPoint, on page: PDFPage) -> CGRect {
+        let minPoint = convert(NSPoint(x: frame.minX, y: frame.minY), to: page)
+        let maxPoint = convert(NSPoint(x: frame.maxX, y: frame.maxY), to: page)
+        let rect = CGRect(
+            x: min(minPoint.x, maxPoint.x),
+            y: min(minPoint.y, maxPoint.y),
+            width: abs(maxPoint.x - minPoint.x),
+            height: abs(maxPoint.y - minPoint.y)
+        )
+
+        if rect.width > 1, rect.height > 1 {
+            return rect
+        }
+
+        return CGRect(x: fallbackOrigin.x, y: fallbackOrigin.y - textBoxStyle.fontSize, width: 120, height: textBoxStyle.fontSize + 4)
+    }
+
+    private func textInputMaxWidth(from point: CGPoint, on page: PDFPage) -> CGFloat {
+        let viewPoint = convert(point, from: page)
+        return max(bounds.maxX - viewPoint.x - 8, 80)
+    }
+
+    private func textInputPageWidth(from point: CGPoint, on page: PDFPage) -> CGFloat {
+        let viewPoint = convert(point, from: page)
+        let maxViewX = max(viewPoint.x + 80, bounds.maxX - 8)
+        let rightPagePoint = convert(NSPoint(x: maxViewX, y: viewPoint.y), to: page)
+        return max(abs(rightPagePoint.x - point.x), 12)
+    }
+
+    private func viewRect(forPageRect rect: CGRect, on page: PDFPage) -> NSRect {
+        let minPoint = convert(CGPoint(x: rect.minX, y: rect.minY), from: page)
+        let maxPoint = convert(CGPoint(x: rect.maxX, y: rect.maxY), from: page)
+        return NSRect(
+            x: min(minPoint.x, maxPoint.x),
+            y: min(minPoint.y, maxPoint.y),
+            width: abs(maxPoint.x - minPoint.x),
+            height: abs(maxPoint.y - minPoint.y)
+        )
+    }
+
+    private func makeTextBoxAnnotation(page: PDFPage, rect: CGRect, text: String, style: TextBoxStyle) -> PDFAnnotation {
+        let annotation = PDFAnnotation(bounds: rect, forType: .freeText, withProperties: nil)
+        annotation.contents = text
+        annotation.font = NSFont.systemFont(ofSize: style.fontSize)
+        annotation.fontColor = style.color
+        annotation.color = .clear
+        let border = PDFBorder()
+        border.lineWidth = 0
+        annotation.border = border
+        return annotation
+    }
+
+    private func editableTextBox(at point: CGPoint, on page: PDFPage) -> EditableTextBox? {
+        guard let annotation = page.annotations.reversed().first(where: { annotation in
+            annotation.type == "FreeText" && annotation.bounds.insetBy(dx: -3, dy: -3).contains(point)
+        }) else {
+            return nil
+        }
+
+        return EditableTextBox(
+            page: page,
+            annotation: annotation,
+            rect: annotation.bounds,
+            text: annotation.contents ?? "",
+            color: annotation.fontColor ?? .labelColor,
+            fontSize: annotation.font?.pointSize ?? textBoxStyle.fontSize,
+            handleAnnotations: []
+        )
+    }
+
+    private func refreshTextBoxAnnotation() {
+        guard let textBox = activeTextBox else {
+            return
+        }
+
+        textBox.annotation.bounds = textBox.rect
+        textBox.annotation.font = NSFont.systemFont(ofSize: textBox.fontSize)
+        textBox.annotation.fontColor = textBox.color
+        refreshTextBoxHandles()
+    }
+
+    private func refreshTextBoxHandles() {
+        guard var textBox = activeTextBox else {
+            return
+        }
+
+        removeTextBoxHandles()
+
+        let outline = PDFAnnotation(bounds: textBox.rect.insetBy(dx: -2, dy: -2), forType: .square, withProperties: nil)
+        outline.color = NSColor.systemBlue.withAlphaComponent(0.72)
+        outline.interiorColor = .clear
+        let border = PDFBorder()
+        border.lineWidth = 1
+        border.style = .dashed
+        outline.border = border
+        textBox.page.addAnnotation(outline)
+        textBox.handleAnnotations.append(outline)
+
+        for corner in textBoxCornerPoints(for: textBox.rect) {
+            let diameter: CGFloat = 3
+            let handle = PDFAnnotation(
+                bounds: CGRect(x: corner.x - diameter / 2, y: corner.y - diameter / 2, width: diameter, height: diameter),
+                forType: .circle,
+                withProperties: nil
+            )
+            handle.color = .clear
+            handle.interiorColor = NSColor.systemBlue.withAlphaComponent(0.72)
+            let handleBorder = PDFBorder()
+            handleBorder.lineWidth = 0
+            handle.border = handleBorder
+            textBox.page.addAnnotation(handle)
+            textBox.handleAnnotations.append(handle)
+        }
+
+        activeTextBox = textBox
+    }
+
+    private func removeTextBoxHandles() {
+        guard var textBox = activeTextBox else {
+            return
+        }
+
+        for annotation in textBox.handleAnnotations {
+            textBox.page.removeAnnotation(annotation)
+        }
+
+        textBox.handleAnnotations = []
+        activeTextBox = textBox
+    }
+
+    private func finishActiveTextBoxEditing() {
+        removeTextBoxHandles()
+        activeTextBox = nil
+        activeTextBoxInteraction = nil
+    }
+
+    private func textBoxCornerPoints(for rect: CGRect) -> [CGPoint] {
+        [
+            CGPoint(x: rect.minX, y: rect.minY),
+            CGPoint(x: rect.maxX, y: rect.minY),
+            CGPoint(x: rect.maxX, y: rect.maxY),
+            CGPoint(x: rect.minX, y: rect.maxY)
+        ]
+    }
+
+    private func textBoxHandleIndex(at point: CGPoint, in textBox: EditableTextBox) -> Int? {
+        let points = textBoxCornerPoints(for: textBox.rect)
+        return points.enumerated().first { _, corner in
+            distance(from: point, to: corner) <= 7
+        }?.offset
+    }
+
+    private func resizedRect(from rect: CGRect, moving handleIndex: Int, to point: CGPoint) -> CGRect {
+        let opposite: CGPoint
+        switch handleIndex {
+        case 0:
+            opposite = CGPoint(x: rect.maxX, y: rect.maxY)
+        case 1:
+            opposite = CGPoint(x: rect.minX, y: rect.maxY)
+        case 2:
+            opposite = CGPoint(x: rect.minX, y: rect.minY)
+        default:
+            opposite = CGPoint(x: rect.maxX, y: rect.minY)
+        }
+
+        let resized = normalizedRect(from: opposite, to: point)
+        return CGRect(
+            x: resized.minX,
+            y: resized.minY,
+            width: max(resized.width, 12),
+            height: max(resized.height, 8)
+        )
+    }
+
+    private func roundedTextBoxFontSize(_ fontSize: CGFloat) -> CGFloat {
+        min(max((fontSize * 2).rounded() / 2, 4), 25)
     }
 
     private func handleGeometricMouseDown(with event: NSEvent) {
@@ -3309,6 +3850,11 @@ final class TrackingPDFView: PDFView {
                     finishActiveGeometricArrowEditing()
                 }
 
+                if let activeTextBox,
+                   targetAnnotation === activeTextBox.annotation {
+                    finishActiveTextBoxEditing()
+                }
+
                 item.page.removeAnnotation(targetAnnotation)
                 trackedInkStrokes.removeValue(forKey: ObjectIdentifier(targetAnnotation))
             }
@@ -3468,6 +4014,36 @@ final class TrackingPDFView: PDFView {
                 )
             }
 
+        case .changedTextBox(let page, let annotation, let oldRect, let oldFontSize, _, _):
+            annotation.bounds = oldRect
+            annotation.font = NSFont.systemFont(ofSize: oldFontSize)
+
+            if var textBox = activeTextBox,
+               textBox.page === page,
+               textBox.annotation === annotation {
+                textBox.rect = oldRect
+                textBox.fontSize = oldFontSize
+                activeTextBox = textBox
+            }
+
+        case .changedTextBoxContent(let page, let annotation, let oldText, let oldRect, let oldFontSize, _, _, _):
+            annotation.contents = oldText
+            annotation.bounds = oldRect
+            annotation.font = NSFont.systemFont(ofSize: oldFontSize)
+
+            if annotation.page == nil {
+                page.addAnnotation(annotation)
+            }
+
+            if var textBox = activeTextBox,
+               textBox.page === page,
+               textBox.annotation === annotation {
+                textBox.text = oldText
+                textBox.rect = oldRect
+                textBox.fontSize = oldFontSize
+                activeTextBox = textBox
+            }
+
         case .erasedStrokes(removedStrokes: let removedStrokes, addedStrokes: let addedStrokes):
             for stroke in addedStrokes {
                 stroke.page.removeAnnotation(stroke.annotation)
@@ -3550,6 +4126,9 @@ final class TrackingPDFView: PDFView {
         case .eraser:
             makeEraserCursor().set()
 
+        case .textBox:
+            makeTextBoxCursor().set()
+
         default:
             break
         }
@@ -3563,6 +4142,27 @@ final class TrackingPDFView: PDFView {
         image.lockFocus()
         activeInkStyle.color.setFill()
         NSBezierPath(ovalIn: NSRect(origin: .zero, size: size)).fill()
+        image.unlockFocus()
+
+        return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
+    }
+
+    private func makeTextBoxCursor() -> NSCursor {
+        let size = NSSize(width: 12, height: 18)
+        let image = NSImage(size: size)
+
+        image.lockFocus()
+        NSColor.black.setStroke()
+        let path = NSBezierPath()
+        path.lineWidth = 1.8
+        path.lineCapStyle = .round
+        path.move(to: NSPoint(x: size.width / 2, y: 2))
+        path.line(to: NSPoint(x: size.width / 2, y: size.height - 2))
+        path.move(to: NSPoint(x: 3, y: 2))
+        path.line(to: NSPoint(x: size.width - 3, y: 2))
+        path.move(to: NSPoint(x: 3, y: size.height - 2))
+        path.line(to: NSPoint(x: size.width - 3, y: size.height - 2))
+        path.stroke()
         image.unlockFocus()
 
         return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
@@ -3609,6 +4209,8 @@ private enum AnnotationUndoAction {
     case changedGeometricTriangle(page: PDFPage, annotation: PDFAnnotation, oldPoints: [CGPoint], newPoints: [CGPoint])
     case changedGeometricEllipse(page: PDFPage, annotation: PDFAnnotation, oldGeometry: GeometricEllipseGeometry, newGeometry: GeometricEllipseGeometry)
     case changedGeometricArrow(page: PDFPage, annotation: PDFAnnotation, oldPoints: GeometricArrowPoints, newPoints: GeometricArrowPoints)
+    case changedTextBox(page: PDFPage, annotation: PDFAnnotation, oldRect: CGRect, oldFontSize: CGFloat, newRect: CGRect, newFontSize: CGFloat)
+    case changedTextBoxContent(page: PDFPage, annotation: PDFAnnotation, oldText: String, oldRect: CGRect, oldFontSize: CGFloat, newText: String, newRect: CGRect, newFontSize: CGFloat)
     case erasedStrokes(removedStrokes: [TrackedInkStroke], addedStrokes: [TrackedInkStroke])
     case deselectedAnnotation(stroke: TrackedInkStroke, index: Int)
 }
@@ -3662,6 +4264,10 @@ private enum GeometricArrowInteraction {
     case moving(startPoint: CGPoint, originalPoints: GeometricArrowPoints)
 }
 
+private enum TextBoxInteraction {
+    case moving(startPoint: CGPoint, originalRect: CGRect, hasMoved: Bool)
+}
+
 private struct GeometricArrowPoints: Equatable {
     var start: CGPoint
     var end: CGPoint
@@ -3704,6 +4310,16 @@ private struct EditableGeometricArrow {
     let color: NSColor
     let lineWidth: CGFloat
     let annotationID: String
+    var handleAnnotations: [PDFAnnotation]
+}
+
+private struct EditableTextBox {
+    let page: PDFPage
+    var annotation: PDFAnnotation
+    var rect: CGRect
+    var text: String
+    var color: NSColor
+    var fontSize: CGFloat
     var handleAnnotations: [PDFAnnotation]
 }
 
