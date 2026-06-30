@@ -18,7 +18,9 @@ struct PDFKitView: NSViewRepresentable {
 
     let selectedAnnotationTool: AnnotationTool
     let penStyle: AnnotationStyle
+    let highlighterStyle: AnnotationStyle
     let penMode: PenMode
+    let highlighterMode: PenMode
     let selectedGeometricShape: GeometricShape
     let eraserStyle: EraserStyle
     let onDocumentModified: () -> Void
@@ -34,7 +36,9 @@ struct PDFKitView: NSViewRepresentable {
         pdfView.document = document
         pdfView.selectedAnnotationTool = selectedAnnotationTool
         pdfView.penStyle = penStyle
+        pdfView.highlighterStyle = highlighterStyle
         pdfView.penMode = penMode
+        pdfView.highlighterMode = highlighterMode
         pdfView.selectedGeometricShape = selectedGeometricShape
         pdfView.eraserStyle = eraserStyle
         pdfView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
@@ -87,7 +91,9 @@ struct PDFKitView: NSViewRepresentable {
         if let trackingPDFView = pdfView as? TrackingPDFView {
             trackingPDFView.selectedAnnotationTool = selectedAnnotationTool
             trackingPDFView.penStyle = penStyle
+            trackingPDFView.highlighterStyle = highlighterStyle
             trackingPDFView.penMode = penMode
+            trackingPDFView.highlighterMode = highlighterMode
             trackingPDFView.selectedGeometricShape = selectedGeometricShape
             trackingPDFView.eraserStyle = eraserStyle
             trackingPDFView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
@@ -238,6 +244,12 @@ final class TrackingPDFView: PDFView {
             window?.invalidateCursorRects(for: self)
         }
     }
+    var highlighterStyle: AnnotationStyle = .defaultHighlighter {
+        didSet {
+            updateAnnotationCursor()
+            window?.invalidateCursorRects(for: self)
+        }
+    }
     var penMode: PenMode = .freehand {
         didSet {
             if oldValue != penMode {
@@ -246,6 +258,14 @@ final class TrackingPDFView: PDFView {
                 finishActiveGeometricTriangleEditing()
                 finishActiveGeometricEllipseEditing()
                 finishActiveGeometricArrowEditing()
+                clearSelection()
+            }
+        }
+    }
+    var highlighterMode: PenMode = .freehand {
+        didSet {
+            if oldValue != highlighterMode {
+                finishPenDrawing()
                 clearSelection()
             }
         }
@@ -276,7 +296,7 @@ final class TrackingPDFView: PDFView {
                 finishEraserUndoGroup()
             }
 
-            if selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser {
+            if isAnnotationDrawingTool || selectedAnnotationTool == .eraser {
                 clearSelection()
                 updateAnnotationCursor()
             } else {
@@ -291,6 +311,7 @@ final class TrackingPDFView: PDFView {
     private var activePenPage: PDFPage?
     private var activePenPoints: [CGPoint] = []
     private var activePenAnnotation: PDFAnnotation?
+    private var activePenStyle: AnnotationStyle?
     private var penTrackingArea: NSTrackingArea?
     private var straightenPenTimer: Timer?
     private var hasStraightenedActivePenPath: Bool = false
@@ -312,6 +333,18 @@ final class TrackingPDFView: PDFView {
     private var browseSelectionAnnotation: PDFAnnotation?
     private var selectedAnnotationStrokes: [TrackedInkStroke] = []
     private var selectedAnnotationOutlines: [PDFAnnotation] = []
+
+    private var isAnnotationDrawingTool: Bool {
+        selectedAnnotationTool == .pen || selectedAnnotationTool == .highlighter
+    }
+
+    private var activeInkStyle: AnnotationStyle {
+        selectedAnnotationTool == .highlighter ? highlighterStyle : penStyle
+    }
+
+    private var activeDrawingMode: PenMode {
+        selectedAnnotationTool == .highlighter ? highlighterMode : penMode
+    }
 
     private func newAnnotationID() -> String {
         UUID().uuidString
@@ -342,7 +375,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        if selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser {
+        if isAnnotationDrawingTool || selectedAnnotationTool == .eraser {
             return self
         }
 
@@ -364,7 +397,7 @@ final class TrackingPDFView: PDFView {
     override func resetCursorRects() {
         super.resetCursorRects()
 
-        if selectedAnnotationTool == .pen {
+        if isAnnotationDrawingTool {
             addCursorRect(bounds, cursor: makePenCursor())
         } else if selectedAnnotationTool == .eraser {
             addCursorRect(bounds, cursor: makeEraserCursor())
@@ -372,7 +405,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
             super.cursorUpdate(with: event)
             return
         }
@@ -381,7 +414,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
             super.mouseEntered(with: event)
             return
         }
@@ -390,7 +423,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
             super.mouseExited(with: event)
             return
         }
@@ -399,7 +432,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
             super.mouseMoved(with: event)
             return
         }
@@ -408,7 +441,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
             if handleBrowseMouseDown(with: event) {
                 return
             }
@@ -429,11 +462,11 @@ final class TrackingPDFView: PDFView {
             return
         }
 
-        if selectedAnnotationTool == .pen && penMode == .freehand {
+        if isAnnotationDrawingTool && activeDrawingMode == .freehand {
             startPenDrawing(with: event)
         } else if selectedAnnotationTool == .pen && penMode == .geometricShape {
             handleGeometricMouseDown(with: event)
-        } else if selectedAnnotationTool == .pen {
+        } else if isAnnotationDrawingTool {
             super.mouseDown(with: event)
         } else {
             beginEraserUndoGroup()
@@ -442,7 +475,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
             if handleBrowseMouseDragged(with: event) {
                 return
             }
@@ -457,11 +490,11 @@ final class TrackingPDFView: PDFView {
 
         updateAnnotationCursor()
 
-        if selectedAnnotationTool == .pen && penMode == .freehand {
+        if isAnnotationDrawingTool && activeDrawingMode == .freehand {
             continuePenDrawing(with: event)
         } else if selectedAnnotationTool == .pen && penMode == .geometricShape {
             handleGeometricMouseDragged(with: event)
-        } else if selectedAnnotationTool == .pen {
+        } else if isAnnotationDrawingTool {
             super.mouseDragged(with: event)
         } else {
             eraseInkStrokes(with: event)
@@ -469,7 +502,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
             if handleBrowseMouseUp(with: event) {
                 return
             }
@@ -484,12 +517,12 @@ final class TrackingPDFView: PDFView {
 
         updateAnnotationCursor()
 
-        if selectedAnnotationTool == .pen && penMode == .freehand {
+        if isAnnotationDrawingTool && activeDrawingMode == .freehand {
             continuePenDrawing(with: event)
             finishPenDrawing()
         } else if selectedAnnotationTool == .pen && penMode == .geometricShape {
             handleGeometricMouseUp(with: event)
-        } else if selectedAnnotationTool == .pen {
+        } else if isAnnotationDrawingTool {
             super.mouseUp(with: event)
             applyUnderlineToCurrentSelection()
         } else {
@@ -499,7 +532,7 @@ final class TrackingPDFView: PDFView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard selectedAnnotationTool == .pen || selectedAnnotationTool == .eraser else {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
             super.scrollWheel(with: event)
             return
         }
@@ -577,6 +610,7 @@ final class TrackingPDFView: PDFView {
         window?.makeFirstResponder(self)
         activePenPage = drawingLocation.page
         activePenPoints = [drawingLocation.point]
+        activePenStyle = activeInkStyle
         hasStraightenedActivePenPath = false
         hasStandardizedActivePenShape = false
         onDocumentModified?()
@@ -1436,12 +1470,13 @@ final class TrackingPDFView: PDFView {
 
         if let activePenPage = activePenPage,
            let activePenAnnotation = activePenAnnotation {
+            let style = activePenStyle ?? activeInkStyle
             trackedInkStrokes[ObjectIdentifier(activePenAnnotation)] = TrackedInkStroke(
                 page: activePenPage,
                 annotation: activePenAnnotation,
                 points: activePenPoints,
-                color: penStyle.color,
-                lineWidth: penStyle.lineWidth
+                color: style.color,
+                lineWidth: style.lineWidth
             )
             annotationUndoStack.append(
                 .addedAnnotations([PDFAnnotationUndoItem(
@@ -1452,13 +1487,15 @@ final class TrackingPDFView: PDFView {
         }
         activePenAnnotation = nil
         activePenPage = nil
+        activePenStyle = nil
         activePenPoints = []
         hasStraightenedActivePenPath = false
         hasStandardizedActivePenShape = false
     }
 
     private func standardizeActivePenShapeIfNeeded() {
-        guard penMode == .geometricShape,
+        guard selectedAnnotationTool == .pen,
+              penMode == .geometricShape,
               !hasStraightenedActivePenPath,
               !hasStandardizedActivePenShape,
               activePenAnnotation != nil,
@@ -2470,7 +2507,11 @@ final class TrackingPDFView: PDFView {
                     continue
                 }
 
-                let underlineY = bounds.minY + max(penStyle.lineWidth, 1)
+                let style = activeInkStyle
+                let underlineLineWidth = selectedAnnotationTool == .highlighter ? max(bounds.height, 1) : style.lineWidth
+                let underlineY = selectedAnnotationTool == .highlighter
+                    ? bounds.midY
+                    : bounds.minY + max(style.lineWidth, 1)
                 let points = [
                     CGPoint(x: bounds.minX, y: underlineY),
                     CGPoint(x: bounds.maxX, y: underlineY)
@@ -2478,8 +2519,8 @@ final class TrackingPDFView: PDFView {
                 let annotation = makeInkAnnotation(
                     page: page,
                     points: points,
-                    color: penStyle.color,
-                    lineWidth: penStyle.lineWidth
+                    color: style.color,
+                    lineWidth: underlineLineWidth
                 )
 
                 page.addAnnotation(annotation)
@@ -2487,8 +2528,8 @@ final class TrackingPDFView: PDFView {
                     page: page,
                     annotation: annotation,
                     points: points,
-                    color: penStyle.color,
-                    lineWidth: penStyle.lineWidth
+                    color: style.color,
+                    lineWidth: underlineLineWidth
                 )
                 addedItems.append(PDFAnnotationUndoItem(
                     page: page,
@@ -2520,8 +2561,8 @@ final class TrackingPDFView: PDFView {
         let annotation = makeInkAnnotation(
             page: page,
             points: activePenPoints,
-            color: penStyle.color,
-            lineWidth: penStyle.lineWidth
+            color: (activePenStyle ?? activeInkStyle).color,
+            lineWidth: (activePenStyle ?? activeInkStyle).lineWidth
         )
         page.addAnnotation(annotation)
         activePenAnnotation = annotation
@@ -3020,7 +3061,7 @@ final class TrackingPDFView: PDFView {
     }
 
     private func scheduleActivePenPauseAction() {
-        switch penMode {
+        switch activeDrawingMode {
         case .freehand:
             schedulePenStraightening()
 
@@ -3040,7 +3081,7 @@ final class TrackingPDFView: PDFView {
     private func straightenActivePenPath() {
         straightenPenTimer = nil
 
-        guard penMode == .freehand,
+        guard activeDrawingMode == .freehand,
               !hasStraightenedActivePenPath,
               activePenPoints.count >= 2,
               let firstPoint = activePenPoints.first,
@@ -3320,7 +3361,7 @@ final class TrackingPDFView: PDFView {
 
     private func updateAnnotationCursor() {
         switch selectedAnnotationTool {
-        case .pen:
+        case .pen, .highlighter:
             makePenCursor().set()
 
         case .eraser:
@@ -3336,7 +3377,7 @@ final class TrackingPDFView: PDFView {
         let image = NSImage(size: size)
 
         image.lockFocus()
-        penStyle.color.setFill()
+        activeInkStyle.color.setFill()
         NSBezierPath(ovalIn: NSRect(origin: .zero, size: size)).fill()
         image.unlockFocus()
 

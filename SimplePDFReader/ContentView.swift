@@ -36,6 +36,13 @@ struct ContentView: View {
     @State private var penStyle: AnnotationStyle = .defaultPen
     @State private var penColorSlots: [NSColor] = AnnotationStyle.defaultPenColorSlots
     @State private var penLineWidths: [CGFloat] = AnnotationStyle.defaultPenLineWidths
+    @State private var highlighterStyle: AnnotationStyle = .defaultHighlighter
+    @State private var highlighterColorSlots: [NSColor] = AnnotationStyle.defaultHighlighterColorSlots
+    @State private var highlighterLineWidths: [CGFloat] = AnnotationStyle.defaultHighlighterLineWidths
+    @State private var selectedHighlighterColorIndex: Int = 0
+    @State private var selectedHighlighterLineWidthIndex: Int = 0
+    @State private var selectedHighlighterMode: PenMode = .freehand
+    @State private var highlighterOpacity: CGFloat = 0.35
     @State private var selectedPenColorIndex: Int = 0
     @State private var selectedPenLineWidthIndex: Int = 0
     @State private var selectedPenMode: PenMode = .freehand
@@ -54,6 +61,13 @@ struct ContentView: View {
         _penStyle = State(initialValue: annotationSettings.penStyle)
         _penColorSlots = State(initialValue: annotationSettings.penColorSlots)
         _penLineWidths = State(initialValue: annotationSettings.penLineWidths)
+        _highlighterStyle = State(initialValue: annotationSettings.highlighterStyle)
+        _highlighterColorSlots = State(initialValue: annotationSettings.highlighterColorSlots)
+        _highlighterLineWidths = State(initialValue: annotationSettings.highlighterLineWidths)
+        _selectedHighlighterColorIndex = State(initialValue: annotationSettings.clampedSelectedHighlighterColorIndex)
+        _selectedHighlighterLineWidthIndex = State(initialValue: annotationSettings.clampedSelectedHighlighterLineWidthIndex)
+        _selectedHighlighterMode = State(initialValue: annotationSettings.highlighterMode)
+        _highlighterOpacity = State(initialValue: annotationSettings.clampedHighlighterOpacity)
         _selectedPenColorIndex = State(initialValue: annotationSettings.clampedSelectedPenColorIndex)
         _selectedPenLineWidthIndex = State(initialValue: annotationSettings.clampedSelectedPenLineWidthIndex)
         _selectedPenMode = State(initialValue: annotationSettings.penMode)
@@ -78,6 +92,13 @@ struct ContentView: View {
                 penStyle: $penStyle,
                 penColorSlots: $penColorSlots,
                 penLineWidths: $penLineWidths,
+                highlighterStyle: $highlighterStyle,
+                highlighterColorSlots: $highlighterColorSlots,
+                highlighterLineWidths: $highlighterLineWidths,
+                selectedHighlighterColorIndex: $selectedHighlighterColorIndex,
+                selectedHighlighterLineWidthIndex: $selectedHighlighterLineWidthIndex,
+                selectedHighlighterMode: $selectedHighlighterMode,
+                highlighterOpacity: $highlighterOpacity,
                 selectedPenColorIndex: $selectedPenColorIndex,
                 selectedPenLineWidthIndex: $selectedPenLineWidthIndex,
                 selectedPenMode: $selectedPenMode,
@@ -103,7 +124,9 @@ struct ContentView: View {
                         suppressNextPenDrawingClick: $suppressNextPenDrawingClick,
                         selectedAnnotationTool: selectedAnnotationTool,
                         penStyle: penStyle,
+                        highlighterStyle: highlighterStyle,
                         penMode: selectedPenMode,
+                        highlighterMode: selectedHighlighterMode,
                         selectedGeometricShape: selectedGeometricShape,
                         eraserStyle: eraserStyle,
                         onDocumentModified: markPDFAsModified
@@ -360,6 +383,12 @@ struct ContentView: View {
             selectedPenLineWidthIndex: selectedPenLineWidthIndex,
             penMode: selectedPenMode,
             selectedGeometricShape: selectedGeometricShape,
+            highlighterColorSlots: highlighterColorSlots,
+            highlighterLineWidths: highlighterLineWidths,
+            selectedHighlighterColorIndex: selectedHighlighterColorIndex,
+            selectedHighlighterLineWidthIndex: selectedHighlighterLineWidthIndex,
+            highlighterMode: selectedHighlighterMode,
+            highlighterOpacity: highlighterOpacity,
             eraserDiameters: eraserDiameters,
             selectedEraserDiameterIndex: selectedEraserDiameterIndex,
             eraserMode: eraserStyle.mode

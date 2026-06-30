@@ -12,6 +12,13 @@ struct AnnotationOptionsBarView: View {
     @Binding var penStyle: AnnotationStyle
     @Binding var penColorSlots: [NSColor]
     @Binding var penLineWidths: [CGFloat]
+    @Binding var highlighterStyle: AnnotationStyle
+    @Binding var highlighterColorSlots: [NSColor]
+    @Binding var highlighterLineWidths: [CGFloat]
+    @Binding var selectedHighlighterColorIndex: Int
+    @Binding var selectedHighlighterLineWidthIndex: Int
+    @Binding var selectedHighlighterMode: PenMode
+    @Binding var highlighterOpacity: CGFloat
     @Binding var selectedPenColorIndex: Int
     @Binding var selectedPenLineWidthIndex: Int
     @Binding var selectedPenMode: PenMode
@@ -27,20 +34,12 @@ struct AnnotationOptionsBarView: View {
     @State private var colorPickerSaturation: CGFloat = 1
     @State private var colorPickerBrightness: CGFloat = 1
     @State private var activeColorPickerIndex: Int?
+    @State private var activeHighlighterColorPickerIndex: Int?
     @State private var activeLineWidthPopoverIndex: Int?
+    @State private var activeHighlighterLineWidthPopoverIndex: Int?
     @State private var activeEraserDiameterPopoverIndex: Int?
     @State private var isShowingGeometricShapePopover: Bool = false
-    @State private var selectedHighlighterColorIndex: Int = 0
-    @State private var selectedHighlighterLineWidthIndex: Int = 0
-    @State private var selectedHighlighterMode: PenMode = .freehand
-    @State private var highlighterOpacity: CGFloat = 0.35
     @State private var isShowingHighlighterOpacityPopover: Bool = false
-
-    private let highlighterColorSlots: [NSColor] = [
-        .systemYellow,
-        .systemGreen,
-        .systemPink
-    ]
 
     var body: some View {
         if selectedAnnotationTool.showsOptionsBar {
@@ -138,8 +137,8 @@ struct AnnotationOptionsBarView: View {
                 .padding(.horizontal, 2.0)
 
             HStack(spacing: 5.85) {
-                highlighterLineWidthDot(index: 0, penWidthIndex: 1)
-                highlighterLineWidthDot(index: 1, penWidthIndex: 2)
+                highlighterLineWidthDot(index: 0)
+                highlighterLineWidthDot(index: 1)
             }
 
             Rectangle()
@@ -315,8 +314,13 @@ struct AnnotationOptionsBarView: View {
 
     private func highlighterColorDot(index: Int) -> some View {
         Button {
-            selectedHighlighterColorIndex = index
-            suppressNextPDFClick()
+            if selectedHighlighterColorIndex == index {
+                prepareColorPickerFromHighlighterSlot(index)
+                suppressNextPDFClick()
+                activeHighlighterColorPickerIndex = index
+            } else {
+                selectHighlighterColor(index)
+            }
         } label: {
             Circle()
                 .fill(Color(nsColor: highlighterColorSlots[index]).opacity(0.72))
@@ -333,30 +337,82 @@ struct AnnotationOptionsBarView: View {
         }
         .buttonStyle(.plain)
         .help("荧光笔颜色")
+        .popover(
+            isPresented: Binding(
+                get: { activeHighlighterColorPickerIndex == index },
+                set: { isPresented in
+                    if !isPresented, activeHighlighterColorPickerIndex == index {
+                        activeHighlighterColorPickerIndex = nil
+                    }
+                }
+            ),
+            arrowEdge: .bottom
+        ) {
+            PenColorPickerPopover(
+                hue: $colorPickerHue,
+                saturation: $colorPickerSaturation,
+                brightness: $colorPickerBrightness,
+                selectedColor: selectedPickerColor,
+                updateColor: {
+                    applyHighlighterPickerColor()
+                    suppressNextPDFClick()
+                }
+            )
+        }
     }
 
-    private func highlighterLineWidthDot(index: Int, penWidthIndex: Int) -> some View {
+    private func highlighterLineWidthDot(index: Int) -> some View {
         Button {
-            selectedHighlighterLineWidthIndex = index
-            suppressNextPDFClick()
+            if selectedHighlighterLineWidthIndex == index {
+                suppressNextPDFClick()
+                activeHighlighterLineWidthPopoverIndex = index
+            } else {
+                selectHighlighterLineWidth(index)
+            }
         } label: {
             Circle()
                 .fill(Color.primary.opacity(selectedHighlighterLineWidthIndex == index ? 0.78 : 0.42))
                 .frame(
-                    width: lineWidthDotDiameter(for: penWidthIndex),
-                    height: lineWidthDotDiameter(for: penWidthIndex)
+                    width: highlighterLineWidthDotDiameter(for: index),
+                    height: highlighterLineWidthDotDiameter(for: index)
                 )
                 .frame(width: 28.8, height: 28.8)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help("荧光笔粗细")
+        .popover(
+            isPresented: Binding(
+                get: { activeHighlighterLineWidthPopoverIndex == index },
+                set: { isPresented in
+                    if !isPresented, activeHighlighterLineWidthPopoverIndex == index {
+                        activeHighlighterLineWidthPopoverIndex = nil
+                    }
+                }
+            ),
+            arrowEdge: .top
+        ) {
+            HighlighterLineWidthPickerPopover(
+                lineWidth: Binding(
+                    get: { highlighterLineWidth(for: index) },
+                    set: { newLineWidth in
+                        setHighlighterLineWidth(newLineWidth, for: index)
+                    }
+                ),
+                updateLineWidth: {
+                    updateHighlighterLineWidth()
+                    suppressNextPDFClick()
+                    onSettingsChanged()
+                }
+            )
+        }
     }
 
     private func highlighterModeButton(_ mode: PenMode) -> some View {
         Button {
             selectedHighlighterMode = mode
             suppressNextPDFClick()
+            onSettingsChanged()
         } label: {
             PenModeIconView(
                 mode: mode,
@@ -388,7 +444,9 @@ struct AnnotationOptionsBarView: View {
             HighlighterOpacityPickerPopover(
                 opacity: $highlighterOpacity,
                 updateOpacity: {
+                    updateHighlighterStyle()
                     suppressNextPDFClick()
+                    onSettingsChanged()
                 }
             )
         }
@@ -471,6 +529,38 @@ struct AnnotationOptionsBarView: View {
         penStyle.lineWidth = penLineWidths[selectedPenLineWidthIndex]
     }
 
+    private func selectHighlighterColor(_ index: Int) {
+        selectedHighlighterColorIndex = index
+        updateHighlighterStyle()
+        onSettingsChanged()
+    }
+
+    private func selectHighlighterLineWidth(_ index: Int) {
+        selectedHighlighterLineWidthIndex = index
+        updateHighlighterLineWidth()
+        onSettingsChanged()
+    }
+
+    private func updateHighlighterStyle() {
+        guard highlighterColorSlots.indices.contains(selectedHighlighterColorIndex),
+              highlighterLineWidths.indices.contains(selectedHighlighterLineWidthIndex) else {
+            return
+        }
+
+        highlighterStyle = AnnotationStyle(
+            color: highlighterColorSlots[selectedHighlighterColorIndex].withAlphaComponent(highlighterOpacity),
+            lineWidth: highlighterLineWidths[selectedHighlighterLineWidthIndex]
+        )
+    }
+
+    private func updateHighlighterLineWidth() {
+        guard highlighterLineWidths.indices.contains(selectedHighlighterLineWidthIndex) else {
+            return
+        }
+
+        updateHighlighterStyle()
+    }
+
     private func selectPenLineWidth(_ index: Int) {
         selectedPenLineWidthIndex = index
         updatePenLineWidth()
@@ -493,6 +583,22 @@ struct AnnotationOptionsBarView: View {
         penLineWidths[index] = min(max(lineWidth, 0.2), 5)
     }
 
+    private func highlighterLineWidth(for index: Int) -> CGFloat {
+        guard highlighterLineWidths.indices.contains(index) else {
+            return AnnotationStyle.defaultHighlighterLineWidths[min(index, AnnotationStyle.defaultHighlighterLineWidths.count - 1)]
+        }
+
+        return highlighterLineWidths[index]
+    }
+
+    private func setHighlighterLineWidth(_ lineWidth: CGFloat, for index: Int) {
+        guard highlighterLineWidths.indices.contains(index) else {
+            return
+        }
+
+        highlighterLineWidths[index] = min(max(lineWidth, 0.4), 10)
+    }
+
     private func lineWidthDotDiameter(for index: Int) -> CGFloat {
         let sortedIndexes = penLineWidths.indices.sorted { firstIndex, secondIndex in
             let firstWidth = lineWidth(for: firstIndex)
@@ -510,6 +616,25 @@ struct AnnotationOptionsBarView: View {
         }
 
         return [CGFloat(8), 13.5, 19][rank]
+    }
+
+    private func highlighterLineWidthDotDiameter(for index: Int) -> CGFloat {
+        let sortedIndexes = highlighterLineWidths.indices.sorted { firstIndex, secondIndex in
+            let firstWidth = highlighterLineWidth(for: firstIndex)
+            let secondWidth = highlighterLineWidth(for: secondIndex)
+
+            if firstWidth == secondWidth {
+                return firstIndex < secondIndex
+            }
+
+            return firstWidth < secondWidth
+        }
+
+        guard let rank = sortedIndexes.firstIndex(of: index) else {
+            return 13.5
+        }
+
+        return [CGFloat(13.5), 19][rank]
     }
 
     private func penModeButton(_ mode: PenMode) -> some View {
@@ -594,6 +719,23 @@ struct AnnotationOptionsBarView: View {
         colorPickerBrightness = brightness
     }
 
+    private func prepareColorPickerFromHighlighterSlot(_ index: Int) {
+        guard highlighterColorSlots.indices.contains(index) else {
+            return
+        }
+
+        let color = highlighterColorSlots[index].usingColorSpace(.deviceRGB) ?? .systemYellow
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        var brightness: CGFloat = 0
+        var alpha: CGFloat = 0
+        color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+
+        colorPickerHue = hue
+        colorPickerSaturation = saturation
+        colorPickerBrightness = brightness
+    }
+
     private func applyPickerColor() {
         let colorIndex = colorSlotIndexForPicker()
 
@@ -603,6 +745,18 @@ struct AnnotationOptionsBarView: View {
 
         penColorSlots[colorIndex] = selectedPickerColor
         updatePenColor()
+        suppressNextPDFClick()
+        onSettingsChanged()
+    }
+
+    private func applyHighlighterPickerColor() {
+        guard let activeHighlighterColorPickerIndex,
+              highlighterColorSlots.indices.contains(activeHighlighterColorPickerIndex) else {
+            return
+        }
+
+        highlighterColorSlots[activeHighlighterColorPickerIndex] = selectedPickerColor
+        updateHighlighterStyle()
         suppressNextPDFClick()
         onSettingsChanged()
     }
@@ -999,6 +1153,33 @@ private struct LineWidthPickerPopover: View {
     }
 }
 
+private struct HighlighterLineWidthPickerPopover: View {
+    @Binding var lineWidth: CGFloat
+
+    let updateLineWidth: () -> Void
+
+    var body: some View {
+        HStack(spacing: 16.8) {
+            HighlighterLineWidthSlider(
+                lineWidth: $lineWidth,
+                updateLineWidth: updateLineWidth
+            )
+            .frame(width: 180, height: 40.8)
+
+            Circle()
+                .fill(Color.primary.opacity(0.72))
+                .frame(width: previewDiameter, height: previewDiameter)
+                .frame(width: 36, height: 36)
+        }
+        .padding(.horizontal, 16.8)
+        .padding(.vertical, 14.4)
+    }
+
+    private var previewDiameter: CGFloat {
+        min(max(lineWidth * 2.4, 5), 28)
+    }
+}
+
 private struct EraserModeIconView: View {
     let mode: EraserMode
     let isSelected: Bool
@@ -1168,6 +1349,48 @@ private struct LineWidthSlider: View {
                     .onChanged { value in
                         let normalized = min(max((value.location.x - knobRadius) / usableWidth, 0), 1)
                         lineWidth = 0.2 + normalized * (5 - 0.2)
+                        updateLineWidth()
+                    }
+            )
+        }
+    }
+}
+
+private struct HighlighterLineWidthSlider: View {
+    @Binding var lineWidth: CGFloat
+
+    let updateLineWidth: () -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let knobDiameter: CGFloat = 19.8
+            let knobRadius = knobDiameter / 2
+            let usableWidth = max(width - knobDiameter, 1)
+            let normalized = (lineWidth - 0.4) / (10 - 0.4)
+            let x = knobRadius + min(max(normalized, 0), 1) * usableWidth
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.22))
+                    .frame(height: 4.8)
+                    .padding(.horizontal, knobRadius)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: knobDiameter, height: knobDiameter)
+                    .overlay(
+                        Circle()
+                            .stroke(Color.primary.opacity(0.28), lineWidth: 0.8)
+                    )
+                    .position(x: x, y: geometry.size.height / 2)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let normalized = min(max((value.location.x - knobRadius) / usableWidth, 0), 1)
+                        lineWidth = 0.4 + normalized * (10 - 0.4)
                         updateLineWidth()
                     }
             )
