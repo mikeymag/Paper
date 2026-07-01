@@ -10,7 +10,18 @@ import AppKit
 
 private enum PendingPDFCloseAction {
     case openPDF
+    case closePDFTab(String)
     case quitApp
+}
+
+private struct OpenPDFTab: Identifiable {
+    let id: String
+    let url: URL
+    let document: PDFDocument
+    var currentPageNumber: Int
+    var totalPageCount: Int
+    var pageHistory: [Int]
+    var hasUnsavedChanges: Bool
 }
 
 struct ContentView: View {
@@ -20,6 +31,8 @@ struct ContentView: View {
     @State private var pdfDocument: PDFDocument?
     @State private var currentPDFURL: URL?
     @State private var currentPDFIdentifier: String?
+    @State private var openPDFTabs: [OpenPDFTab] = []
+    @State private var selectedPDFTabID: String?
     @State private var zoomCommand = ZoomCommand(action: .none, id: 0)
     @State private var pageCommand = PageCommand(
         action: .none,
@@ -59,6 +72,7 @@ struct ContentView: View {
     @State private var isShowingSaveConfirmation: Bool = false
     @State private var pendingCloseAction: PendingPDFCloseAction?
     @State private var isTerminatingAfterConfirmation: Bool = false
+    @State private var isSidebarVisible: Bool = false
 
     init() {
         let annotationSettings = AnnotationSettingsStore().load()
@@ -87,6 +101,21 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            PDFTabBarView(
+                tabs: visiblePDFTabs,
+                selectedTabID: selectedPDFTabID,
+                isSidebarVisible: isSidebarVisible,
+                toggleSidebar: {
+                    isSidebarVisible.toggle()
+                },
+                selectTab: { tab in
+                    switchToPDFTab(tab.id)
+                },
+                closeTab: { tab in
+                    requestClosePDFTab(tab.id)
+                }
+            )
+
             ReaderToolbarView(
                 selectedAnnotationTool: $selectedAnnotationTool,
                 openPDF: requestOpenPDF,
@@ -183,6 +212,7 @@ struct ContentView: View {
         .frame(minWidth: 800, minHeight: 600)
         .onChange(of: currentPageNumber) { _, newPageNumber in
             saveCurrentReadingPosition(newPageNumber)
+            storeCurrentPDFTabState()
         }
         .onAppear {
             AppLifecycleCoordinator.shouldCancelTermination = {
@@ -200,18 +230,16 @@ struct ContentView: View {
             Button("否", role: .destructive) {
                 discardAndContinuePendingClose()
             }
+
+            Button("取消", role: .cancel) {
+                cancelPendingClose()
+            }
         } message: {
             Text("当前 PDF 有未保存的修改。")
         }
     }
 
     private func requestOpenPDF() {
-        guard !hasUnsavedPDFChanges else {
-            pendingCloseAction = .openPDF
-            isShowingSaveConfirmation = true
-            return
-        }
-
         presentOpenPDFPanel()
     }
 
@@ -226,23 +254,33 @@ struct ContentView: View {
             if let url = panel.url {
                 if let document = PDFDocument(url: url) {
                     let pdfIdentifier = readingPositionStore.identifier(for: url)
+                    if openPDFTabs.contains(where: { $0.id == pdfIdentifier }) {
+                        switchToPDFTab(pdfIdentifier)
+                        return
+                    }
+
                     let savedPageNumber = readingPositionStore.pageNumber(
                         for: pdfIdentifier,
                         maxPageCount: document.pageCount
                     )
+                    let initialPageNumber = savedPageNumber ?? 1
+                    let newTab = OpenPDFTab(
+                        id: pdfIdentifier,
+                        url: url,
+                        document: document,
+                        currentPageNumber: initialPageNumber,
+                        totalPageCount: document.pageCount,
+                        pageHistory: [],
+                        hasUnsavedChanges: false
+                    )
 
-                    self.currentPDFIdentifier = pdfIdentifier
-                    self.currentPDFURL = url
-                    self.pdfDocument = document
-                    self.currentPageNumber = 1
-                    self.totalPageCount = document.pageCount
-                    self.pageHistory = []
-                    self.selectedAnnotationTool = .browse
-                    self.hasUnsavedPDFChanges = false
+                    storeCurrentPDFTabState()
+                    openPDFTabs.append(newTab)
+                    loadPDFTab(newTab)
                     sendZoomCommand(.fitWidth)
 
-                    if let savedPageNumber = savedPageNumber {
-                        restoreReadingPosition(savedPageNumber)
+                    if savedPageNumber != nil {
+                        restoreReadingPosition(initialPageNumber)
                     }
                 }
             }
@@ -254,6 +292,95 @@ struct ContentView: View {
             action: action,
             id: zoomCommand.id + 1
         )
+    }
+
+    private func switchToPDFTab(_ tabID: String) {
+        guard tabID != selectedPDFTabID,
+              let tab = openPDFTabs.first(where: { $0.id == tabID }) else {
+            return
+        }
+
+        storeCurrentPDFTabState()
+        loadPDFTab(tab)
+        sendZoomCommand(.fitWidth)
+        restoreReadingPosition(tab.currentPageNumber)
+    }
+
+    private func requestClosePDFTab(_ tabID: String) {
+        storeCurrentPDFTabState()
+
+        guard let tab = openPDFTabs.first(where: { $0.id == tabID }) else {
+            return
+        }
+
+        if tab.hasUnsavedChanges {
+            if tabID != selectedPDFTabID {
+                loadPDFTab(tab)
+                sendZoomCommand(.fitWidth)
+                restoreReadingPosition(tab.currentPageNumber)
+            }
+            pendingCloseAction = .closePDFTab(tabID)
+            isShowingSaveConfirmation = true
+            return
+        }
+
+        closePDFTab(tabID)
+    }
+
+    private func closePDFTab(_ tabID: String) {
+        storeCurrentPDFTabState()
+
+        guard let closingIndex = openPDFTabs.firstIndex(where: { $0.id == tabID }) else {
+            return
+        }
+
+        let wasSelected = selectedPDFTabID == tabID
+        let replacementIndex: Int?
+        if openPDFTabs.indices.contains(closingIndex + 1) {
+            replacementIndex = closingIndex + 1
+        } else if openPDFTabs.indices.contains(closingIndex - 1) {
+            replacementIndex = closingIndex - 1
+        } else {
+            replacementIndex = nil
+        }
+        let replacementTab = replacementIndex.map { openPDFTabs[$0] }
+
+        openPDFTabs.remove(at: closingIndex)
+
+        if wasSelected {
+            if let replacementTab {
+                loadPDFTab(replacementTab)
+                sendZoomCommand(.fitWidth)
+                restoreReadingPosition(replacementTab.currentPageNumber)
+            } else {
+                clearDisplayedPDF()
+            }
+        }
+    }
+
+    private func loadPDFTab(_ tab: OpenPDFTab) {
+        selectedPDFTabID = tab.id
+        currentPDFIdentifier = tab.id
+        currentPDFURL = tab.url
+        pdfDocument = tab.document
+        currentPageNumber = tab.currentPageNumber
+        totalPageCount = tab.totalPageCount
+        pageHistory = tab.pageHistory
+        hasUnsavedPDFChanges = tab.hasUnsavedChanges
+        selectedAnnotationTool = .browse
+        suppressNextPenDrawingClick = false
+    }
+
+    private func storeCurrentPDFTabState() {
+        guard let selectedPDFTabID,
+              let index = openPDFTabs.firstIndex(where: { $0.id == selectedPDFTabID }) else {
+            return
+        }
+
+        openPDFTabs[index].currentPageNumber = currentPageNumber
+        openPDFTabs[index].totalPageCount = totalPageCount
+        openPDFTabs[index].pageHistory = pageHistory
+        openPDFTabs[index].hasUnsavedChanges = hasUnsavedPDFChanges
     }
 
     private func sendPageCommand(
@@ -283,6 +410,7 @@ struct ContentView: View {
               targetPage <= totalPageCount else {
             return
         }
+        storeCurrentPDFTabState()
 
         sendPageCommand(
             .goToPage,
@@ -299,6 +427,7 @@ struct ContentView: View {
         }
 
         pageHistory.append(previousPageNumber)
+        storeCurrentPDFTabState()
     }
 
     private func restoreReadingPosition(_ pageNumber: Int) {
@@ -327,10 +456,13 @@ struct ContentView: View {
 
     private func markPDFAsModified() {
         hasUnsavedPDFChanges = true
+        storeCurrentPDFTabState()
     }
 
     private func handleAppTerminationRequest() -> Bool {
-        guard hasUnsavedPDFChanges, !isTerminatingAfterConfirmation else {
+        storeCurrentPDFTabState()
+        let hasAnyUnsavedChanges = openPDFTabs.contains { $0.hasUnsavedChanges }
+        guard hasAnyUnsavedChanges, !isTerminatingAfterConfirmation else {
             return false
         }
 
@@ -340,35 +472,104 @@ struct ContentView: View {
     }
 
     private func saveAndContinuePendingClose() {
-        saveCurrentPDFChanges()
-        hasUnsavedPDFChanges = false
-        continuePendingClose()
-    }
-
-    private func discardAndContinuePendingClose() {
-        hasUnsavedPDFChanges = false
-        continuePendingClose()
-    }
-
-    private func saveCurrentPDFChanges() {
-        guard let pdfDocument = pdfDocument,
-              let currentPDFURL = currentPDFURL else {
+        guard let action = pendingCloseAction else {
             return
         }
 
-        pdfDocument.write(to: currentPDFURL)
+        switch action {
+        case .closePDFTab(let tabID):
+            savePDFTabChanges(tabID)
+            pendingCloseAction = nil
+            closePDFTab(tabID)
+
+        case .openPDF:
+            saveCurrentPDFChanges()
+            hasUnsavedPDFChanges = false
+            continuePendingClose()
+
+        case .quitApp:
+            saveAllPDFTabChanges()
+            hasUnsavedPDFChanges = false
+            continuePendingClose()
+        }
+    }
+
+    private func discardAndContinuePendingClose() {
+        guard let action = pendingCloseAction else {
+            return
+        }
+
+        switch action {
+        case .closePDFTab(let tabID):
+            pendingCloseAction = nil
+            if let index = openPDFTabs.firstIndex(where: { $0.id == tabID }) {
+                openPDFTabs[index].hasUnsavedChanges = false
+            }
+            if selectedPDFTabID == tabID {
+                hasUnsavedPDFChanges = false
+            }
+            closePDFTab(tabID)
+
+        case .openPDF, .quitApp:
+            hasUnsavedPDFChanges = false
+            continuePendingClose()
+        }
+    }
+
+    private func cancelPendingClose() {
+        pendingCloseAction = nil
+    }
+
+    private func saveCurrentPDFChanges() {
+        guard let selectedPDFTabID,
+              let tab = openPDFTabs.first(where: { $0.id == selectedPDFTabID }) else {
+            return
+        }
+
+        tab.document.write(to: tab.url)
+        if let index = openPDFTabs.firstIndex(where: { $0.id == selectedPDFTabID }) {
+            openPDFTabs[index].hasUnsavedChanges = false
+        }
+    }
+
+    private func savePDFTabChanges(_ tabID: String) {
+        guard let index = openPDFTabs.firstIndex(where: { $0.id == tabID }) else {
+            return
+        }
+
+        openPDFTabs[index].document.write(to: openPDFTabs[index].url)
+        openPDFTabs[index].hasUnsavedChanges = false
+
+        if selectedPDFTabID == tabID {
+            hasUnsavedPDFChanges = false
+        }
+    }
+
+    private func saveAllPDFTabChanges() {
+        for index in openPDFTabs.indices {
+            guard openPDFTabs[index].hasUnsavedChanges else {
+                continue
+            }
+
+            openPDFTabs[index].document.write(to: openPDFTabs[index].url)
+            openPDFTabs[index].hasUnsavedChanges = false
+        }
     }
 
     private func continuePendingClose() {
         let action = pendingCloseAction
         pendingCloseAction = nil
-        clearCurrentPDF()
 
         switch action {
         case .openPDF:
+            clearCurrentPDF()
             presentOpenPDFPanel()
 
+        case .closePDFTab(let tabID):
+            closePDFTab(tabID)
+
         case .quitApp:
+            clearCurrentPDF()
             isTerminatingAfterConfirmation = true
             NSApp.terminate(nil)
 
@@ -378,9 +579,15 @@ struct ContentView: View {
     }
 
     private func clearCurrentPDF() {
+        clearDisplayedPDF()
+        openPDFTabs = []
+    }
+
+    private func clearDisplayedPDF() {
         pdfDocument = nil
         currentPDFURL = nil
         currentPDFIdentifier = nil
+        selectedPDFTabID = nil
         currentPageNumber = 0
         totalPageCount = 0
         pageHistory = []
@@ -409,6 +616,15 @@ struct ContentView: View {
             selectedEraserDiameterIndex: selectedEraserDiameterIndex,
             eraserMode: eraserStyle.mode
         )
+    }
+
+    private var visiblePDFTabs: [PDFTabItem] {
+        openPDFTabs.map { tab in
+            PDFTabItem(
+                id: tab.id,
+                title: tab.url.deletingPathExtension().lastPathComponent
+            )
+        }
     }
 }
 

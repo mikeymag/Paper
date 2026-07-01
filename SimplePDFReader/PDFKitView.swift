@@ -353,6 +353,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
     private var activeTextMaxViewWidth: CGFloat?
     private var activeTextPageWidth: CGFloat?
     private var activeTextViewMaxY: CGFloat?
+    private var activeTextLineCount: Int?
     private var activeEditingTextAnnotation: PDFAnnotation?
     private var activeEditingOriginalText: String?
     private var activeEditingOriginalRect: CGRect?
@@ -877,6 +878,11 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         updateAnnotationCursor()
 
         if let textBox = editableTextBox(at: drawingLocation.point, on: drawingLocation.page) {
+            if event.clickCount >= 2 {
+                startTextInput(for: textBox)
+                return
+            }
+
             activeTextBox = textBox
             activeTextBoxInteraction = .moving(startPoint: drawingLocation.point, originalRect: textBox.annotation.bounds, hasMoved: false)
             return
@@ -924,7 +930,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         switch interaction {
         case .moving(_, let originalRect, let hasMoved):
             guard hasMoved else {
-                startTextInput(for: textBox)
+                activeTextBox = nil
                 return
             }
 
@@ -949,15 +955,15 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
 
         let style = textBoxStyle
         let font = textInputFont(for: style)
-        let lineHeight = font.ascender - font.descender + font.leading
         let viewPoint = convert(point, from: page)
         let maxWidth = textInputMaxWidth(from: point, on: page)
+        let editHeight = initialTextInputHeight(for: font)
         let textView = NSTextView(
             frame: NSRect(
                 x: viewPoint.x,
-                y: viewPoint.y - lineHeight - 4,
+                y: viewPoint.y - editHeight,
                 width: maxWidth,
-                height: lineHeight + 4
+                height: editHeight
             )
         )
 
@@ -970,6 +976,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         activeTextMaxViewWidth = maxWidth
         activeTextPageWidth = textInputPageWidth(from: point, on: page)
         activeTextViewMaxY = viewPoint.y
+        activeTextLineCount = 1
 
         installActiveTextView(textView)
     }
@@ -982,7 +989,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         let origin = textOrigin(fromAnnotationRect: textBox.rect, fontSize: textBox.fontSize)
         let viewPoint = convert(origin, from: textBox.page)
         let maxWidth = max(textInputMaxWidth(from: origin, on: textBox.page), viewRect(forPageRect: textBox.rect, on: textBox.page).width)
-        let height = max(textInputHeight(for: textBox.text, font: font), initialTextInputHeight(for: font))
+        let height = textInputHeight(for: textBox.text, font: font)
         let textView = NSTextView(
             frame: NSRect(
                 x: viewPoint.x,
@@ -1003,13 +1010,13 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         activeTextMaxViewWidth = maxWidth
         activeTextPageWidth = textInputPageWidth(from: origin, on: textBox.page)
         activeTextViewMaxY = viewPoint.y
+        activeTextLineCount = textInputLineCount(for: textBox.text)
         activeEditingTextAnnotation = textBox.annotation
         activeEditingOriginalText = textBox.text
         activeEditingOriginalRect = textBox.annotation.bounds
         activeEditingOriginalFontSize = textBox.fontSize
 
         installActiveTextView(textView)
-        resizeActiveTextViewToContent()
         textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
     }
 
@@ -1017,21 +1024,69 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         NSFont.systemFont(ofSize: style.fontSize * max(scaleFactor, 0.1))
     }
 
+    private var textBoxPDFKitFontScale: CGFloat {
+        1
+    }
+
+    private func textBoxPDFKitTopCompensation(for fontSize: CGFloat) -> CGFloat {
+        max(2, fontSize * 0.34)
+    }
+
+    private func textBoxPDFKitBottomSafety(for fontSize: CGFloat) -> CGFloat {
+        max(3, fontSize * 0.55)
+    }
+
+    private func pdfAnnotationFontSize(forTextBoxFontSize fontSize: CGFloat) -> CGFloat {
+        fontSize * textBoxPDFKitFontScale
+    }
+
+    private func textBoxFontSize(fromPDFAnnotationFontSize fontSize: CGFloat) -> CGFloat {
+        fontSize / textBoxPDFKitFontScale
+    }
+
     private func initialTextInputHeight(for font: NSFont) -> CGFloat {
-        let lineHeight = font.ascender - font.descender + font.leading
-        return lineHeight + 4
+        textBoxLineHeight(for: font) + textInputVerticalPadding
     }
 
     private func textInputHeight(for text: String, font: NSFont) -> CGFloat {
-        let lineHeight = font.ascender - font.descender + font.leading
-        let lineCount = max(text.components(separatedBy: .newlines).count, 1)
-        return lineHeight * CGFloat(lineCount) + 4
+        textBoxLineHeight(for: font) * CGFloat(textInputLineCount(for: text)) + textInputVerticalPadding
+    }
+
+    private func textInputLineCount(for text: String) -> Int {
+        max(text.components(separatedBy: .newlines).count, 1)
+    }
+
+    private var textInputVerticalPadding: CGFloat {
+        2
+    }
+
+    private func textBoxLineHeight(for font: NSFont) -> CGFloat {
+        ceil(font.ascender - font.descender + font.leading)
+    }
+
+    private func textBoxParagraphStyle(lineHeight: CGFloat) -> NSMutableParagraphStyle {
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.minimumLineHeight = lineHeight
+        paragraphStyle.maximumLineHeight = lineHeight
+        paragraphStyle.lineSpacing = 0
+        paragraphStyle.paragraphSpacing = 0
+        paragraphStyle.paragraphSpacingBefore = 0
+        paragraphStyle.lineBreakMode = .byClipping
+        return paragraphStyle
     }
 
     private func configureTextView(_ textView: NSTextView, style: TextBoxStyle, font: NSFont, maxWidth: CGFloat) {
+        let paragraphStyle = textBoxParagraphStyle(lineHeight: textBoxLineHeight(for: font))
+
         textView.delegate = self
         textView.font = font
         textView.textColor = style.color
+        textView.defaultParagraphStyle = paragraphStyle
+        textView.typingAttributes = [
+            .font: font,
+            .foregroundColor: style.color,
+            .paragraphStyle: paragraphStyle
+        ]
         textView.backgroundColor = .clear
         textView.drawsBackground = false
         textView.insertionPointColor = NSColor.systemBlue.withAlphaComponent(0.75)
@@ -1041,8 +1096,8 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         textView.textContainerInset = NSSize(width: 0, height: 0)
         textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.widthTracksTextView = false
-        textView.textContainer?.containerSize = NSSize(width: 100_000, height: CGFloat.greatestFiniteMagnitude)
-        textView.minSize = NSSize(width: maxWidth, height: font.ascender - font.descender + font.leading)
+        textView.textContainer?.containerSize = NSSize(width: 100_000, height: textView.frame.height)
+        textView.minSize = NSSize(width: maxWidth, height: textBoxLineHeight(for: font))
         textView.maxSize = NSSize(width: maxWidth, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
@@ -1059,20 +1114,27 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
             return
         }
 
-        resizeActiveTextViewToContent()
+        resizeActiveTextViewForLineCountChange()
     }
 
-    private func resizeActiveTextViewToContent() {
+    private func resizeActiveTextViewForLineCountChange() {
         guard let textView = activeTextView,
               let font = textView.font else {
             return
         }
 
+        let lineCount = textInputLineCount(for: textView.string)
+        guard lineCount != activeTextLineCount else {
+            return
+        }
+
+        activeTextLineCount = lineCount
         let width = activeTextMaxViewWidth ?? textView.frame.width
         let neededHeight = textInputHeight(for: textView.string, font: font)
         let maxY = activeTextViewMaxY ?? textView.frame.maxY
         textView.frame.size = NSSize(width: width, height: neededHeight)
         textView.frame.origin.y = maxY - neededHeight
+        textView.textContainer?.containerSize = NSSize(width: 100_000, height: neededHeight)
     }
 
     private func finishTextInputIfNeeded() {
@@ -1099,6 +1161,9 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         activeTextMaxViewWidth = nil
         activeTextPageWidth = nil
         activeTextViewMaxY = nil
+        activeTextLineCount = nil
+        activeTextBox = nil
+        activeTextBoxInteraction = nil
         activeEditingTextAnnotation = nil
         activeEditingOriginalText = nil
         activeEditingOriginalRect = nil
@@ -1126,7 +1191,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         if let editingAnnotation {
             editingAnnotation.bounds = rect
             editingAnnotation.contents = textView.string
-            editingAnnotation.font = NSFont.systemFont(ofSize: style.fontSize)
+            editingAnnotation.font = NSFont.systemFont(ofSize: pdfAnnotationFontSize(forTextBoxFontSize: style.fontSize))
             editingAnnotation.fontColor = style.color
             page.addAnnotation(editingAnnotation)
 
@@ -1164,26 +1229,37 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
     }
 
     private func textAnnotationRect(origin: CGPoint, text: String, style: TextBoxStyle, pageWidth: CGFloat) -> CGRect {
-        let font = NSFont.systemFont(ofSize: style.fontSize)
-        let lineHeight = font.ascender - font.descender + font.leading
-        let lineCount = max(text.components(separatedBy: .newlines).count, 1)
-        let horizontalInset = max(3, style.fontSize * 0.24)
-        let topInset = max(4, style.fontSize * 0.42)
-        let bottomInset = max(5, style.fontSize * 0.55)
-        let height = lineHeight * CGFloat(lineCount) + topInset + bottomInset
+        let pdfFontSize = pdfAnnotationFontSize(forTextBoxFontSize: style.fontSize)
+        let font = NSFont.systemFont(ofSize: pdfFontSize)
+        let lineHeight = textBoxLineHeight(for: font)
+        let lineCount = textInputLineCount(for: text)
+        let horizontalInset = textBoxHorizontalInset(for: style.fontSize)
+        let verticalInset = textBoxVerticalInset(for: style.fontSize)
+        let topCompensation = textBoxPDFKitTopCompensation(for: style.fontSize)
+        let bottomSafety = textBoxPDFKitBottomSafety(for: style.fontSize)
+        let height = lineHeight * CGFloat(lineCount) + verticalInset * 2 + topCompensation + bottomSafety
 
         return CGRect(
             x: origin.x - horizontalInset,
-            y: origin.y + topInset - height,
+            y: origin.y + verticalInset + topCompensation - height,
             width: max(pageWidth + horizontalInset * 2, 24),
             height: height
         )
     }
 
     private func textOrigin(fromAnnotationRect rect: CGRect, fontSize: CGFloat) -> CGPoint {
-        let horizontalInset = max(3, fontSize * 0.24)
-        let topInset = max(4, fontSize * 0.42)
-        return CGPoint(x: rect.minX + horizontalInset, y: rect.maxY - topInset)
+        let horizontalInset = textBoxHorizontalInset(for: fontSize)
+        let verticalInset = textBoxVerticalInset(for: fontSize)
+        let topCompensation = textBoxPDFKitTopCompensation(for: fontSize)
+        return CGPoint(x: rect.minX + horizontalInset, y: rect.maxY - verticalInset - topCompensation)
+    }
+
+    private func textBoxHorizontalInset(for fontSize: CGFloat) -> CGFloat {
+        max(1, fontSize * 0.06)
+    }
+
+    private func textBoxVerticalInset(for fontSize: CGFloat) -> CGFloat {
+        max(1, fontSize * 0.08)
     }
 
     private func pageRect(forTextViewFrame frame: NSRect, fallbackOrigin: CGPoint, on page: PDFPage) -> CGRect {
@@ -1229,7 +1305,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
     private func makeTextBoxAnnotation(page: PDFPage, rect: CGRect, text: String, style: TextBoxStyle) -> PDFAnnotation {
         let annotation = PDFAnnotation(bounds: rect, forType: .freeText, withProperties: nil)
         annotation.contents = text
-        annotation.font = NSFont.systemFont(ofSize: style.fontSize)
+        annotation.font = NSFont.systemFont(ofSize: pdfAnnotationFontSize(forTextBoxFontSize: style.fontSize))
         annotation.fontColor = style.color
         annotation.color = .clear
         let border = PDFBorder()
@@ -1240,7 +1316,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
 
     private func editableTextBox(at point: CGPoint, on page: PDFPage) -> EditableTextBox? {
         guard let annotation = page.annotations.reversed().first(where: { annotation in
-            annotation.type == "FreeText" && annotation.bounds.insetBy(dx: -3, dy: -3).contains(point)
+            annotation.type == "FreeText" && annotation.bounds.insetBy(dx: -6, dy: -6).contains(point)
         }) else {
             return nil
         }
@@ -1251,7 +1327,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
             rect: annotation.bounds,
             text: annotation.contents ?? "",
             color: annotation.fontColor ?? .labelColor,
-            fontSize: annotation.font?.pointSize ?? textBoxStyle.fontSize,
+            fontSize: annotation.font.map { textBoxFontSize(fromPDFAnnotationFontSize: $0.pointSize) } ?? textBoxStyle.fontSize,
             handleAnnotations: []
         )
     }
@@ -1262,7 +1338,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         }
 
         textBox.annotation.bounds = textBox.rect
-        textBox.annotation.font = NSFont.systemFont(ofSize: textBox.fontSize)
+        textBox.annotation.font = NSFont.systemFont(ofSize: pdfAnnotationFontSize(forTextBoxFontSize: textBox.fontSize))
         textBox.annotation.fontColor = textBox.color
         refreshTextBoxHandles()
     }
@@ -4016,7 +4092,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
 
         case .changedTextBox(let page, let annotation, let oldRect, let oldFontSize, _, _):
             annotation.bounds = oldRect
-            annotation.font = NSFont.systemFont(ofSize: oldFontSize)
+            annotation.font = NSFont.systemFont(ofSize: pdfAnnotationFontSize(forTextBoxFontSize: oldFontSize))
 
             if var textBox = activeTextBox,
                textBox.page === page,
@@ -4029,7 +4105,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         case .changedTextBoxContent(let page, let annotation, let oldText, let oldRect, let oldFontSize, _, _, _):
             annotation.contents = oldText
             annotation.bounds = oldRect
-            annotation.font = NSFont.systemFont(ofSize: oldFontSize)
+            annotation.font = NSFont.systemFont(ofSize: pdfAnnotationFontSize(forTextBoxFontSize: oldFontSize))
 
             if annotation.page == nil {
                 page.addAnnotation(annotation)
