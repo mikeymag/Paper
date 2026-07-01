@@ -80,6 +80,8 @@ struct ContentView: View {
     @State private var pendingPDFName: String = ""
     @State private var pendingTabLimitNewTab: OpenPDFTab?
     @State private var pendingTabLimitOldestTabID: String?
+    @State private var sidebarWidth: CGFloat = 220
+    @State private var sidebarDragStartWidth: CGFloat?
 
     init() {
         let annotationSettings = AnnotationSettingsStore().load()
@@ -107,13 +109,17 @@ struct ContentView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
             PDFTabBarView(
                 tabs: visiblePDFTabs,
                 selectedTabID: selectedPDFTabID,
                 isSidebarVisible: isSidebarVisible,
                 toggleSidebar: {
                     isSidebarVisible.toggle()
+                    DispatchQueue.main.async {
+                        sendZoomCommand(.fitWidth)
+                    }
                 },
                 selectTab: { tab in
                     switchToPDFTab(tab.id)
@@ -137,89 +143,125 @@ struct ContentView: View {
                 fitWidth: { sendZoomCommand(.fitWidth) }
             )
 
-            AnnotationOptionsBarView(
-                selectedAnnotationTool: selectedAnnotationTool,
-                penStyle: $penStyle,
-                penColorSlots: $penColorSlots,
-                penLineWidths: $penLineWidths,
-                highlighterStyle: $highlighterStyle,
-                highlighterColorSlots: $highlighterColorSlots,
-                highlighterLineWidths: $highlighterLineWidths,
-                selectedHighlighterColorIndex: $selectedHighlighterColorIndex,
-                selectedHighlighterLineWidthIndex: $selectedHighlighterLineWidthIndex,
-                selectedHighlighterMode: $selectedHighlighterMode,
-                highlighterOpacity: $highlighterOpacity,
-                textBoxStyle: $textBoxStyle,
-                textBoxColorSlots: $textBoxColorSlots,
-                selectedTextBoxColorIndex: $selectedTextBoxColorIndex,
-                textBoxFontSize: $textBoxFontSize,
-                selectedPenColorIndex: $selectedPenColorIndex,
-                selectedPenLineWidthIndex: $selectedPenLineWidthIndex,
-                selectedPenMode: $selectedPenMode,
-                selectedGeometricShape: $selectedGeometricShape,
-                eraserStyle: $eraserStyle,
-                eraserDiameters: $eraserDiameters,
-                selectedEraserDiameterIndex: $selectedEraserDiameterIndex,
-                onSettingsChanged: saveAnnotationSettings,
-                suppressNextPDFClick: {
-                    suppressNextPenDrawingClick = true
-                }
-            )
+            ZStack(alignment: .top) {
+                HStack(spacing: 0) {
+                    if isSidebarVisible {
+                        ReaderSidebarPlaceholderView()
+                            .frame(width: clampedSidebarWidth(for: geometry.size.width))
 
-            // PDF 显示区域
-            if let document = pdfDocument {
-                ZStack(alignment: .bottomTrailing) {
-                    PDFKitView(
-                        document: document,
-                        zoomCommand: $zoomCommand,
-                        pageCommand: $pageCommand,
-                        currentPageNumber: $currentPageNumber,
-                        totalPageCount: $totalPageCount,
-                        suppressNextPenDrawingClick: $suppressNextPenDrawingClick,
-                        selectedAnnotationTool: selectedAnnotationTool,
-                        penStyle: penStyle,
-                        highlighterStyle: highlighterStyle,
-                        penMode: selectedPenMode,
-                        highlighterMode: selectedHighlighterMode,
-                        selectedGeometricShape: selectedGeometricShape,
-                        eraserStyle: eraserStyle,
-                        textBoxStyle: textBoxStyle,
-                        onDocumentModified: markPDFAsModified
-                    ) { previousPageNumber, currentPageNumber in
-                        rememberPageChange(
-                            from: previousPageNumber,
-                            to: currentPageNumber
+                        SidebarResizeHandleView(
+                            onDragStarted: {
+                                sidebarDragStartWidth = clampedSidebarWidth(for: geometry.size.width)
+                            },
+                            onDragEnded: { translation in
+                                let startWidth = sidebarDragStartWidth ?? clampedSidebarWidth(for: geometry.size.width)
+                                let finalWidth = clampedSidebarWidth(
+                                    startWidth + translation,
+                                    totalWidth: geometry.size.width
+                                )
+                                sidebarWidth = finalWidth
+                                sidebarDragStartWidth = nil
+                                DispatchQueue.main.async {
+                                    sendZoomCommand(.fitWidth)
+                                }
+                            }
                         )
+                    }
+
+                    VStack(spacing: 0) {
+                        Color.clear
+                            .frame(height: selectedAnnotationTool.showsOptionsBar ? 47 : 0)
+
+                        if let document = pdfDocument {
+                            ZStack(alignment: .bottomTrailing) {
+                                PDFKitView(
+                                    document: document,
+                                    zoomCommand: $zoomCommand,
+                                    pageCommand: $pageCommand,
+                                    currentPageNumber: $currentPageNumber,
+                                    totalPageCount: $totalPageCount,
+                                    suppressNextPenDrawingClick: $suppressNextPenDrawingClick,
+                                    selectedAnnotationTool: selectedAnnotationTool,
+                                    penStyle: penStyle,
+                                    highlighterStyle: highlighterStyle,
+                                    penMode: selectedPenMode,
+                                    highlighterMode: selectedHighlighterMode,
+                                    selectedGeometricShape: selectedGeometricShape,
+                                    eraserStyle: eraserStyle,
+                                    textBoxStyle: textBoxStyle,
+                                    onDocumentModified: markPDFAsModified
+                                ) { previousPageNumber, currentPageNumber in
+                                    rememberPageChange(
+                                        from: previousPageNumber,
+                                        to: currentPageNumber
+                                    )
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .overlay(alignment: .bottomTrailing) {
+                                    PageFloatingControlsView(
+                                        currentPageNumber: currentPageNumber,
+                                        totalPageCount: totalPageCount,
+                                        jumpToPage: { pageNumber in
+                                            sendPageCommand(.goToPage, pageNumber: pageNumber)
+                                        },
+                                        jumpToBottomPage: jumpToBottomPage
+                                    )
+                                }
+                                .overlay(alignment: .bottomLeading) {
+                                    PageMemoryControlView(
+                                        rememberedPageNumber: pageHistory.last,
+                                        jumpToRememberedPage: jumpToRememberedPage
+                                    )
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            VStack {
+                                Text("请选择一个 PDF 文件")
+                                    .font(.title2)
+                                    .foregroundColor(.secondary)
+
+                                Text("点击左上角的“打开 PDF”开始阅读")
+                                    .foregroundColor(.secondary)
+                                    .padding(.top, 4)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay(alignment: .bottomTrailing) {
-                        PageFloatingControlsView(
-                            currentPageNumber: currentPageNumber,
-                            totalPageCount: totalPageCount,
-                            jumpToPage: { pageNumber in
-                                sendPageCommand(.goToPage, pageNumber: pageNumber)
-                            },
-                            jumpToBottomPage: jumpToBottomPage
-                        )
-                    }
-                    .overlay(alignment: .bottomLeading) {
-                        PageMemoryControlView(
-                            rememberedPageNumber: pageHistory.last,
-                            jumpToRememberedPage: jumpToRememberedPage
-                        )
-                    }
-                }
-            } else {
-                VStack {
-                    Text("请选择一个 PDF 文件")
-                        .font(.title2)
-                        .foregroundColor(.secondary)
-
-                    Text("点击左上角的“打开 PDF”开始阅读")
-                        .foregroundColor(.secondary)
-                        .padding(.top, 4)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                AnnotationOptionsBarView(
+                    selectedAnnotationTool: selectedAnnotationTool,
+                    penStyle: $penStyle,
+                    penColorSlots: $penColorSlots,
+                    penLineWidths: $penLineWidths,
+                    highlighterStyle: $highlighterStyle,
+                    highlighterColorSlots: $highlighterColorSlots,
+                    highlighterLineWidths: $highlighterLineWidths,
+                    selectedHighlighterColorIndex: $selectedHighlighterColorIndex,
+                    selectedHighlighterLineWidthIndex: $selectedHighlighterLineWidthIndex,
+                    selectedHighlighterMode: $selectedHighlighterMode,
+                    highlighterOpacity: $highlighterOpacity,
+                    textBoxStyle: $textBoxStyle,
+                    textBoxColorSlots: $textBoxColorSlots,
+                    selectedTextBoxColorIndex: $selectedTextBoxColorIndex,
+                    textBoxFontSize: $textBoxFontSize,
+                    selectedPenColorIndex: $selectedPenColorIndex,
+                    selectedPenLineWidthIndex: $selectedPenLineWidthIndex,
+                    selectedPenMode: $selectedPenMode,
+                    selectedGeometricShape: $selectedGeometricShape,
+                    eraserStyle: $eraserStyle,
+                    eraserDiameters: $eraserDiameters,
+                    selectedEraserDiameterIndex: $selectedEraserDiameterIndex,
+                    onSettingsChanged: saveAnnotationSettings,
+                    suppressNextPDFClick: {
+                        suppressNextPenDrawingClick = true
+                    }
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(minWidth: 800, minHeight: 600)
@@ -263,6 +305,16 @@ struct ContentView: View {
         } message: {
             Text("输入新的 PDF 文件名称。")
         }
+    }
+
+    private func clampedSidebarWidth(for totalWidth: CGFloat) -> CGFloat {
+        clampedSidebarWidth(sidebarWidth, totalWidth: totalWidth)
+    }
+
+    private func clampedSidebarWidth(_ width: CGFloat, totalWidth: CGFloat) -> CGFloat {
+        let minimumWidth: CGFloat = 170
+        let maximumWidth = max(minimumWidth, totalWidth * 0.25)
+        return min(max(width, minimumWidth), maximumWidth)
     }
 
     private func requestOpenPDF() {
@@ -835,6 +887,63 @@ struct ContentView: View {
                 title: tab.url.deletingPathExtension().lastPathComponent
             )
         }
+    }
+}
+
+private struct ReaderSidebarPlaceholderView: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.gray.opacity(0.08))
+    }
+}
+
+private struct SidebarResizeHandleView: View {
+    let onDragStarted: () -> Void
+    let onDragEnded: (CGFloat) -> Void
+
+    @State private var isDragging = false
+    @State private var isHovering = false
+
+    var body: some View {
+        ZStack {
+            Color.clear
+
+            Rectangle()
+                .fill(Color.primary.opacity(isHovering || isDragging ? 0.32 : 0.16))
+                .frame(width: isHovering || isDragging ? 2 : 1.2)
+        }
+            .frame(width: 18)
+            .contentShape(Rectangle())
+            .onHover { isHovering in
+                self.isHovering = isHovering
+                if isHovering || isDragging {
+                    NSCursor.resizeLeftRight.set()
+                } else {
+                    NSCursor.arrow.set()
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if !isDragging {
+                            isDragging = true
+                            onDragStarted()
+                        }
+                        NSCursor.resizeLeftRight.set()
+                    }
+                    .onEnded { value in
+                        isDragging = false
+                        onDragEnded(value.translation.width)
+                        if isHovering {
+                            NSCursor.resizeLeftRight.set()
+                        } else {
+                            NSCursor.arrow.set()
+                        }
+                    }
+            )
     }
 }
 

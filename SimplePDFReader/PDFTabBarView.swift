@@ -136,11 +136,11 @@ private struct SidebarToggleIcon: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 4)
-                .stroke(Color.primary.opacity(isActive ? 0.62 : 0.42), lineWidth: 1.3)
+                .stroke(Color.primary.opacity(isActive ? 0.82 : 0.42), lineWidth: 1.3)
 
             HStack(spacing: 0) {
                 Rectangle()
-                    .fill(Color.primary.opacity(isActive ? 0.42 : 0.24))
+                    .fill(Color.primary.opacity(isActive ? 0.62 : 0.24))
                     .frame(width: 7)
 
                 Spacer()
