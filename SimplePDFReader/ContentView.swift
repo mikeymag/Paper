@@ -11,12 +11,13 @@ import AppKit
 private enum PendingPDFCloseAction {
     case openPDF
     case closePDFTab(String)
+    case replaceOldestTabForNewPDF
     case quitApp
 }
 
 private struct OpenPDFTab: Identifiable {
-    let id: String
-    let url: URL
+    var id: String
+    var url: URL
     let document: PDFDocument
     var currentPageNumber: Int
     var totalPageCount: Int
@@ -27,6 +28,7 @@ private struct OpenPDFTab: Identifiable {
 struct ContentView: View {
     private let readingPositionStore = ReadingPositionStore()
     private let annotationSettingsStore = AnnotationSettingsStore()
+    private let maximumOpenPDFTabCount = 16
 
     @State private var pdfDocument: PDFDocument?
     @State private var currentPDFURL: URL?
@@ -73,6 +75,11 @@ struct ContentView: View {
     @State private var pendingCloseAction: PendingPDFCloseAction?
     @State private var isTerminatingAfterConfirmation: Bool = false
     @State private var isSidebarVisible: Bool = false
+    @State private var isShowingRenamePDFDialog: Bool = false
+    @State private var renamingPDFTabID: String?
+    @State private var pendingPDFName: String = ""
+    @State private var pendingTabLimitNewTab: OpenPDFTab?
+    @State private var pendingTabLimitOldestTabID: String?
 
     init() {
         let annotationSettings = AnnotationSettingsStore().load()
@@ -113,6 +120,12 @@ struct ContentView: View {
                 },
                 closeTab: { tab in
                     requestClosePDFTab(tab.id)
+                },
+                renameTab: { tab in
+                    requestRenamePDFTab(tab.id)
+                },
+                revealTabInFinder: { tab in
+                    revealPDFTabInFinder(tab.id)
                 }
             )
 
@@ -235,7 +248,20 @@ struct ContentView: View {
                 cancelPendingClose()
             }
         } message: {
-            Text("当前 PDF 有未保存的修改。")
+            Text("要关闭的 PDF 有未保存的修改。")
+        }
+        .alert("重命名", isPresented: $isShowingRenamePDFDialog) {
+            TextField("PDF 名称", text: $pendingPDFName)
+
+            Button("确定") {
+                confirmRenamePDFTab()
+            }
+
+            Button("取消", role: .cancel) {
+                cancelRenamePDFTab()
+            }
+        } message: {
+            Text("输入新的 PDF 文件名称。")
         }
     }
 
@@ -274,17 +300,49 @@ struct ContentView: View {
                         hasUnsavedChanges: false
                     )
 
-                    storeCurrentPDFTabState()
-                    openPDFTabs.append(newTab)
-                    loadPDFTab(newTab)
-                    sendZoomCommand(.fitWidth)
-
-                    if savedPageNumber != nil {
-                        restoreReadingPosition(initialPageNumber)
-                    }
+                    addPDFTab(newTab)
                 }
             }
         }
+    }
+
+    private func addPDFTab(_ newTab: OpenPDFTab) {
+        storeCurrentPDFTabState()
+
+        guard openPDFTabs.count >= maximumOpenPDFTabCount,
+              let oldestTab = openPDFTabs.first else {
+            appendAndShowPDFTab(newTab)
+            return
+        }
+
+        if oldestTab.hasUnsavedChanges {
+            pendingTabLimitNewTab = newTab
+            pendingTabLimitOldestTabID = oldestTab.id
+            pendingCloseAction = .replaceOldestTabForNewPDF
+            isShowingSaveConfirmation = true
+            return
+        }
+
+        replaceOldestPDFTab(with: newTab, removing: oldestTab.id)
+    }
+
+    private func appendAndShowPDFTab(_ tab: OpenPDFTab) {
+        openPDFTabs.append(tab)
+        loadPDFTab(tab)
+        sendZoomCommand(.fitWidth)
+
+        if tab.currentPageNumber > 1 {
+            restoreReadingPosition(tab.currentPageNumber)
+        }
+    }
+
+    private func replaceOldestPDFTab(with newTab: OpenPDFTab, removing oldestTabID: String) {
+        if let oldestIndex = openPDFTabs.firstIndex(where: { $0.id == oldestTabID }) {
+            openPDFTabs.remove(at: oldestIndex)
+        }
+
+        appendAndShowPDFTab(newTab)
+        clearPendingTabLimitReplacement()
     }
 
     private func sendZoomCommand(_ action: ZoomAction) {
@@ -356,6 +414,119 @@ struct ContentView: View {
                 clearDisplayedPDF()
             }
         }
+    }
+
+    private func requestRenamePDFTab(_ tabID: String) {
+        guard let tab = openPDFTabs.first(where: { $0.id == tabID }) else {
+            return
+        }
+
+        renamingPDFTabID = tabID
+        pendingPDFName = tab.url.deletingPathExtension().lastPathComponent
+        isShowingRenamePDFDialog = true
+    }
+
+    private func confirmRenamePDFTab() {
+        guard let renamingPDFTabID,
+              let index = openPDFTabs.firstIndex(where: { $0.id == renamingPDFTabID }) else {
+            cancelRenamePDFTab()
+            return
+        }
+
+        let trimmedName = pendingPDFName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            cancelRenamePDFTab()
+            return
+        }
+
+        let oldURL = openPDFTabs[index].url
+        let newBaseName = URL(fileURLWithPath: trimmedName).deletingPathExtension().lastPathComponent
+        let newURL = oldURL
+            .deletingLastPathComponent()
+            .appendingPathComponent(newBaseName)
+            .appendingPathExtension(oldURL.pathExtension.isEmpty ? "pdf" : oldURL.pathExtension)
+
+        guard oldURL != newURL else {
+            cancelRenamePDFTab()
+            return
+        }
+
+        let newIdentifier = readingPositionStore.identifier(for: newURL)
+        guard !openPDFTabs.contains(where: { $0.id == newIdentifier }),
+              !FileManager.default.fileExists(atPath: newURL.path) else {
+            cancelRenamePDFTab()
+            return
+        }
+
+        guard movePDFFile(from: oldURL, to: newURL) else {
+            cancelRenamePDFTab()
+            return
+        }
+
+        openPDFTabs[index].id = newIdentifier
+        openPDFTabs[index].url = newURL
+
+        if selectedPDFTabID == renamingPDFTabID {
+            selectedPDFTabID = newIdentifier
+            currentPDFIdentifier = newIdentifier
+            currentPDFURL = newURL
+            saveCurrentReadingPosition(currentPageNumber)
+        }
+
+        if case .closePDFTab(let closingTabID) = pendingCloseAction,
+           closingTabID == renamingPDFTabID {
+            pendingCloseAction = .closePDFTab(newIdentifier)
+        }
+
+        cancelRenamePDFTab()
+    }
+
+    private func cancelRenamePDFTab() {
+        renamingPDFTabID = nil
+        pendingPDFName = ""
+    }
+
+    private func movePDFFile(from oldURL: URL, to newURL: URL) -> Bool {
+        let oldAccessGranted = oldURL.startAccessingSecurityScopedResource()
+        let folderURL = oldURL.deletingLastPathComponent()
+        let folderAccessGranted = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if oldAccessGranted {
+                oldURL.stopAccessingSecurityScopedResource()
+            }
+            if folderAccessGranted {
+                folderURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        var coordinationError: NSError?
+        var moveError: Error?
+        var didMove = false
+
+        NSFileCoordinator().coordinate(
+            writingItemAt: oldURL,
+            options: .forMoving,
+            writingItemAt: newURL,
+            options: .forReplacing,
+            error: &coordinationError
+        ) { coordinatedOldURL, coordinatedNewURL in
+            do {
+                try FileManager.default.moveItem(at: coordinatedOldURL, to: coordinatedNewURL)
+                didMove = true
+            } catch {
+                moveError = error
+            }
+        }
+
+        return didMove && coordinationError == nil && moveError == nil
+    }
+
+    private func revealPDFTabInFinder(_ tabID: String) {
+        guard let tab = openPDFTabs.first(where: { $0.id == tabID }) else {
+            return
+        }
+
+        NSWorkspace.shared.activateFileViewerSelecting([tab.url])
     }
 
     private func loadPDFTab(_ tab: OpenPDFTab) {
@@ -487,6 +658,16 @@ struct ContentView: View {
             hasUnsavedPDFChanges = false
             continuePendingClose()
 
+        case .replaceOldestTabForNewPDF:
+            if let oldestTabID = pendingTabLimitOldestTabID,
+               let newTab = pendingTabLimitNewTab {
+                savePDFTabChanges(oldestTabID)
+                pendingCloseAction = nil
+                replaceOldestPDFTab(with: newTab, removing: oldestTabID)
+            } else {
+                cancelPendingClose()
+            }
+
         case .quitApp:
             saveAllPDFTabChanges()
             hasUnsavedPDFChanges = false
@@ -510,6 +691,21 @@ struct ContentView: View {
             }
             closePDFTab(tabID)
 
+        case .replaceOldestTabForNewPDF:
+            if let oldestTabID = pendingTabLimitOldestTabID,
+               let newTab = pendingTabLimitNewTab {
+                pendingCloseAction = nil
+                if let index = openPDFTabs.firstIndex(where: { $0.id == oldestTabID }) {
+                    openPDFTabs[index].hasUnsavedChanges = false
+                }
+                if selectedPDFTabID == oldestTabID {
+                    hasUnsavedPDFChanges = false
+                }
+                replaceOldestPDFTab(with: newTab, removing: oldestTabID)
+            } else {
+                cancelPendingClose()
+            }
+
         case .openPDF, .quitApp:
             hasUnsavedPDFChanges = false
             continuePendingClose()
@@ -518,6 +714,12 @@ struct ContentView: View {
 
     private func cancelPendingClose() {
         pendingCloseAction = nil
+        clearPendingTabLimitReplacement()
+    }
+
+    private func clearPendingTabLimitReplacement() {
+        pendingTabLimitNewTab = nil
+        pendingTabLimitOldestTabID = nil
     }
 
     private func saveCurrentPDFChanges() {
@@ -567,6 +769,14 @@ struct ContentView: View {
 
         case .closePDFTab(let tabID):
             closePDFTab(tabID)
+
+        case .replaceOldestTabForNewPDF:
+            if let oldestTabID = pendingTabLimitOldestTabID,
+               let newTab = pendingTabLimitNewTab {
+                replaceOldestPDFTab(with: newTab, removing: oldestTabID)
+            } else {
+                clearPendingTabLimitReplacement()
+            }
 
         case .quitApp:
             clearCurrentPDF()

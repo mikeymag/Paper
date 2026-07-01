@@ -17,6 +17,8 @@ struct PDFTabBarView: View {
     let toggleSidebar: () -> Void
     let selectTab: (PDFTabItem) -> Void
     let closeTab: (PDFTabItem) -> Void
+    let renameTab: (PDFTabItem) -> Void
+    let revealTabInFinder: (PDFTabItem) -> Void
 
     @State private var hoveredTabID: String?
 
@@ -72,6 +74,8 @@ struct PDFTabBarView: View {
         let showsCloseButton = isSelected || isHovered
         let foregroundColor = Color.primary.opacity(0.62)
         let closeColor = Color.primary.opacity(0.62)
+        let titleLeadingPadding: CGFloat = 32
+        let titleTrailingPadding: CGFloat = 8
 
         return ZStack(alignment: .leading) {
             Button {
@@ -81,10 +85,11 @@ struct PDFTabBarView: View {
                     .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                     .foregroundColor(isSelected ? foregroundColor : .secondary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.leading, 30)
-                    .padding(.trailing, 10)
+                    .truncationMode(.tail)
+                    .padding(.leading, titleLeadingPadding)
+                    .padding(.trailing, titleTrailingPadding)
                     .frame(maxWidth: .infinity, minHeight: 34)
+                    .clipped()
                     .contentShape(Rectangle())
                     .background(
                         Rectangle()
@@ -110,6 +115,15 @@ struct PDFTabBarView: View {
         }
         .frame(maxWidth: .infinity, minHeight: 34)
         .contentShape(Rectangle())
+        .contextMenu {
+            Button("重命名") {
+                renameTab(tab)
+            }
+
+            Button("在访达中显示") {
+                revealTabInFinder(tab)
+            }
+        }
         .onHover { isHovering in
             hoveredTabID = isHovering ? tab.id : (hoveredTabID == tab.id ? nil : hoveredTabID)
         }

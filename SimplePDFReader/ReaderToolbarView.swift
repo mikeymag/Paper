@@ -41,7 +41,7 @@ struct ReaderToolbarView: View {
             }
             .padding(.horizontal, 8)
 
-            HStack(spacing: 22) {
+            HStack(spacing: 26.4) {
                 annotationToolButton(.pen) {
                     PenToolIconView(isSelected: selectedAnnotationTool == .pen)
                 }
@@ -58,6 +58,7 @@ struct ReaderToolbarView: View {
                     TextBoxToolIconView(isSelected: selectedAnnotationTool == .textBox)
                 }
             }
+            .offset(x: 21.5)
         }
         .frame(height: 42)
         .background(Color.gray.opacity(0.12))
