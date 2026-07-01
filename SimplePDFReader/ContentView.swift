@@ -23,11 +23,13 @@ private struct OpenPDFTab: Identifiable {
     var totalPageCount: Int
     var pageHistory: [Int]
     var hasUnsavedChanges: Bool
+    var favorites: [PDFPageFavorite]
 }
 
 struct ContentView: View {
     private let readingPositionStore = ReadingPositionStore()
     private let annotationSettingsStore = AnnotationSettingsStore()
+    private let pageFavoriteStore = PDFPageFavoriteStore()
     private let maximumOpenPDFTabCount = 16
 
     @State private var pdfDocument: PDFDocument?
@@ -82,6 +84,9 @@ struct ContentView: View {
     @State private var pendingTabLimitOldestTabID: String?
     @State private var sidebarWidth: CGFloat = 220
     @State private var sidebarDragStartWidth: CGFloat?
+    @State private var selectedSidebarMode: ReaderSidebarMode = .bookmarks
+    @State private var pageFavorites: [PDFPageFavorite] = []
+    @State private var sidebarEditingDismissSignal: Int = 0
 
     init() {
         let annotationSettings = AnnotationSettingsStore().load()
@@ -146,7 +151,18 @@ struct ContentView: View {
             ZStack(alignment: .top) {
                 HStack(spacing: 0) {
                     if isSidebarVisible {
-                        ReaderSidebarPlaceholderView()
+                        ReaderSidebarView(
+                            selectedMode: $selectedSidebarMode,
+                            bookmarks: sidebarBookmarks,
+                            favorites: $pageFavorites,
+                            currentPageNumber: currentPageNumber,
+                            totalPageCount: totalPageCount,
+                            dismissEditingSignal: sidebarEditingDismissSignal,
+                            onFavoritesChanged: markFavoritesAsModified,
+                            jumpToPage: { pageNumber in
+                                sendPageCommand(.goToPage, pageNumber: pageNumber)
+                            }
+                        )
                             .frame(width: clampedSidebarWidth(for: geometry.size.width))
 
                         SidebarResizeHandleView(
@@ -215,6 +231,11 @@ struct ContentView: View {
                                 }
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .simultaneousGesture(
+                                TapGesture().onEnded {
+                                    sidebarEditingDismissSignal += 1
+                                }
+                            )
                         } else {
                             VStack {
                                 Text("请选择一个 PDF 文件")
@@ -226,6 +247,10 @@ struct ContentView: View {
                                     .padding(.top, 4)
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                sidebarEditingDismissSignal += 1
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -341,6 +366,10 @@ struct ContentView: View {
                         for: pdfIdentifier,
                         maxPageCount: document.pageCount
                     )
+                    let savedFavorites = pageFavoriteStore.favorites(
+                        for: pdfIdentifier,
+                        maxPageCount: document.pageCount
+                    )
                     let initialPageNumber = savedPageNumber ?? 1
                     let newTab = OpenPDFTab(
                         id: pdfIdentifier,
@@ -349,7 +378,8 @@ struct ContentView: View {
                         currentPageNumber: initialPageNumber,
                         totalPageCount: document.pageCount,
                         pageHistory: [],
-                        hasUnsavedChanges: false
+                        hasUnsavedChanges: false,
+                        favorites: savedFavorites
                     )
 
                     addPDFTab(newTab)
@@ -590,6 +620,7 @@ struct ContentView: View {
         totalPageCount = tab.totalPageCount
         pageHistory = tab.pageHistory
         hasUnsavedPDFChanges = tab.hasUnsavedChanges
+        pageFavorites = tab.favorites
         selectedAnnotationTool = .browse
         suppressNextPenDrawingClick = false
     }
@@ -604,6 +635,7 @@ struct ContentView: View {
         openPDFTabs[index].totalPageCount = totalPageCount
         openPDFTabs[index].pageHistory = pageHistory
         openPDFTabs[index].hasUnsavedChanges = hasUnsavedPDFChanges
+        openPDFTabs[index].favorites = pageFavorites
     }
 
     private func sendPageCommand(
@@ -678,6 +710,11 @@ struct ContentView: View {
     }
 
     private func markPDFAsModified() {
+        hasUnsavedPDFChanges = true
+        storeCurrentPDFTabState()
+    }
+
+    private func markFavoritesAsModified() {
         hasUnsavedPDFChanges = true
         storeCurrentPDFTabState()
     }
@@ -781,6 +818,11 @@ struct ContentView: View {
         }
 
         tab.document.write(to: tab.url)
+        pageFavoriteStore.save(
+            favorites: tab.favorites,
+            for: tab.id,
+            maxPageCount: tab.totalPageCount
+        )
         if let index = openPDFTabs.firstIndex(where: { $0.id == selectedPDFTabID }) {
             openPDFTabs[index].hasUnsavedChanges = false
         }
@@ -792,6 +834,11 @@ struct ContentView: View {
         }
 
         openPDFTabs[index].document.write(to: openPDFTabs[index].url)
+        pageFavoriteStore.save(
+            favorites: openPDFTabs[index].favorites,
+            for: openPDFTabs[index].id,
+            maxPageCount: openPDFTabs[index].totalPageCount
+        )
         openPDFTabs[index].hasUnsavedChanges = false
 
         if selectedPDFTabID == tabID {
@@ -806,6 +853,11 @@ struct ContentView: View {
             }
 
             openPDFTabs[index].document.write(to: openPDFTabs[index].url)
+            pageFavoriteStore.save(
+                favorites: openPDFTabs[index].favorites,
+                for: openPDFTabs[index].id,
+                maxPageCount: openPDFTabs[index].totalPageCount
+            )
             openPDFTabs[index].hasUnsavedChanges = false
         }
     }
@@ -853,6 +905,7 @@ struct ContentView: View {
         currentPageNumber = 0
         totalPageCount = 0
         pageHistory = []
+        pageFavorites = []
         selectedAnnotationTool = .browse
         suppressNextPenDrawingClick = false
     }
@@ -888,15 +941,80 @@ struct ContentView: View {
             )
         }
     }
-}
 
-private struct ReaderSidebarPlaceholderView: View {
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
+    private var sidebarBookmarks: [PDFBookmarkItem] {
+        guard let pdfDocument,
+              let outlineRoot = pdfDocument.outlineRoot else {
+            return []
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.gray.opacity(0.08))
+
+        return bookmarkItems(
+            from: outlineRoot,
+            document: pdfDocument,
+            prefix: [],
+            depth: 0,
+            maxDepth: 3
+        )
+    }
+
+    private func bookmarkItems(
+        from outline: PDFOutline,
+        document: PDFDocument,
+        prefix: [Int],
+        depth: Int,
+        maxDepth: Int
+    ) -> [PDFBookmarkItem] {
+        guard depth < maxDepth else {
+            return []
+        }
+
+        var items: [PDFBookmarkItem] = []
+        for index in 0..<outline.numberOfChildren {
+            guard let child = outline.child(at: index) else {
+                continue
+            }
+
+            let numberPath = prefix + [index + 1]
+            if let title = child.label?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !title.isEmpty,
+               let page = outlinePage(for: child, document: document) {
+                let pageIndex = document.index(for: page)
+                if pageIndex != NSNotFound {
+                    items.append(
+                        PDFBookmarkItem(
+                            numberPath: numberPath,
+                            title: title,
+                            pageNumber: pageIndex + 1,
+                            level: depth
+                        )
+                    )
+                }
+            }
+
+            items.append(
+                contentsOf: bookmarkItems(
+                    from: child,
+                    document: document,
+                    prefix: numberPath,
+                    depth: depth + 1,
+                    maxDepth: maxDepth
+                )
+            )
+        }
+
+        return items
+    }
+
+    private func outlinePage(for outline: PDFOutline, document: PDFDocument) -> PDFPage? {
+        if let page = outline.destination?.page {
+            return page
+        }
+
+        if let action = outline.action as? PDFActionGoTo {
+            return action.destination.page
+        }
+
+        return nil
     }
 }
 
