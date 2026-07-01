@@ -11,6 +11,7 @@ struct PDFKitView: NSViewRepresentable {
 
     @Binding var zoomCommand: ZoomCommand
     @Binding var pageCommand: PageCommand
+    @Binding var searchNavigationCommand: SearchNavigationCommand
 
     @Binding var currentPageNumber: Int
     @Binding var totalPageCount: Int
@@ -24,6 +25,8 @@ struct PDFKitView: NSViewRepresentable {
     let selectedGeometricShape: GeometricShape
     let eraserStyle: EraserStyle
     let textBoxStyle: TextBoxStyle
+    let searchSelections: [PDFSelection]
+    let onPDFBrowseInteraction: () -> Void
     let onDocumentModified: () -> Void
     let onPageChanged: (Int, Int) -> Void
 
@@ -43,6 +46,7 @@ struct PDFKitView: NSViewRepresentable {
         pdfView.selectedGeometricShape = selectedGeometricShape
         pdfView.eraserStyle = eraserStyle
         pdfView.textBoxStyle = textBoxStyle
+        pdfView.onPDFBrowseInteraction = onPDFBrowseInteraction
         pdfView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
         pdfView.onDocumentModified = onDocumentModified
         pdfView.onNavigationJump = { previousPageNumber, currentPageNumber in
@@ -82,6 +86,7 @@ struct PDFKitView: NSViewRepresentable {
             pdfView.minScaleFactor = 0.10
             pdfView.maxScaleFactor = 8.00
             pdfView.autoScales = true
+            context.coordinator.lastSearchHighlightSignature = "document-changed"
 
             if let trackingPDFView = pdfView as? TrackingPDFView {
                 trackingPDFView.rebuildTrackedInkStrokes()
@@ -99,12 +104,15 @@ struct PDFKitView: NSViewRepresentable {
             trackingPDFView.selectedGeometricShape = selectedGeometricShape
             trackingPDFView.eraserStyle = eraserStyle
             trackingPDFView.textBoxStyle = textBoxStyle
+            trackingPDFView.onPDFBrowseInteraction = onPDFBrowseInteraction
             trackingPDFView.suppressNextPenDrawingClick = $suppressNextPenDrawingClick
             trackingPDFView.onDocumentModified = onDocumentModified
         }
 
         handleZoomCommand(pdfView, context: context)
         handlePageCommand(pdfView, context: context)
+        handleSearchHighlights(pdfView, context: context)
+        handleSearchNavigationCommand(pdfView, context: context)
     }
 
     private func handleZoomCommand(_ pdfView: PDFView, context: Context) {
@@ -164,6 +172,52 @@ struct PDFKitView: NSViewRepresentable {
         }
     }
 
+    private func handleSearchHighlights(_ pdfView: PDFView, context: Context) {
+        let signature = searchSelections.compactMap { selection -> String? in
+            guard let page = selection.pages.first,
+                  let document = pdfView.document else {
+                return nil
+            }
+
+            let pageIndex = document.index(for: page)
+            guard pageIndex != NSNotFound else {
+                return nil
+            }
+
+            let bounds = selection.bounds(for: page)
+            return "\(pageIndex):\(bounds.origin.x.rounded()):\(bounds.origin.y.rounded()):\(bounds.width.rounded()):\(bounds.height.rounded())"
+        }
+        .joined(separator: "|")
+
+        guard signature != context.coordinator.lastSearchHighlightSignature else {
+            return
+        }
+
+        context.coordinator.lastSearchHighlightSignature = signature
+        pdfView.highlightedSelections = searchSelections
+    }
+
+    private func handleSearchNavigationCommand(_ pdfView: PDFView, context: Context) {
+        guard searchNavigationCommand.id != context.coordinator.lastHandledSearchNavigationCommandID else {
+            return
+        }
+
+        context.coordinator.lastHandledSearchNavigationCommandID = searchNavigationCommand.id
+
+        guard let selection = searchNavigationCommand.selection,
+              let page = selection.pages.first else {
+            return
+        }
+
+        let bounds = selection.bounds(for: page)
+        let destinationPoint = CGPoint(x: bounds.midX, y: bounds.midY)
+        let destination = PDFDestination(page: page, at: destinationPoint)
+        pdfView.go(to: destination)
+        pdfView.setCurrentSelection(selection, animate: false)
+        pdfView.scrollSelectionToVisible(nil)
+        updatePageInfo(from: pdfView, context: context)
+    }
+
     private func updatePageInfo(from pdfView: PDFView, context: Context) {
         guard let document = pdfView.document else {
             DispatchQueue.main.async {
@@ -192,6 +246,8 @@ struct PDFKitView: NSViewRepresentable {
 
         var lastHandledZoomCommandID: Int = -1
         var lastHandledPageCommandID: Int = -1
+        var lastHandledSearchNavigationCommandID: Int = -1
+        var lastSearchHighlightSignature: String = ""
 
         private var isObserving: Bool = false
 
@@ -239,6 +295,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
 
     var onNavigationJump: ((Int, Int) -> Void)?
     var onDocumentModified: (() -> Void)?
+    var onPDFBrowseInteraction: (() -> Void)?
     var suppressesNextNavigationHistory: Bool = false
     var suppressNextPenDrawingClick: Binding<Bool>?
     var penStyle: AnnotationStyle = .defaultPen {
@@ -292,11 +349,15 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         didSet {
             if oldValue != selectedAnnotationTool {
                 suppressNextPenDrawingClick?.wrappedValue = false
+                if oldValue == .pen || oldValue == .highlighter {
+                    finishPenDrawing()
+                    cancelUnderlineDrawing()
+                }
                 clearAnnotationSelection()
                 finishTextInputIfNeeded()
             }
 
-            if selectedAnnotationTool != .pen {
+            if selectedAnnotationTool != .pen && selectedAnnotationTool != .highlighter {
                 finishPenDrawing()
                 cancelUnderlineDrawing()
                 finishActiveGeometricRectangleEditing()
@@ -478,6 +539,8 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         }
 
         guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
+            onPDFBrowseInteraction?()
+
             if handleBrowseMouseDown(with: event) {
                 return
             }
@@ -3286,11 +3349,12 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
             page.removeAnnotation(activePenAnnotation)
         }
 
+        let style = activePenStyle ?? activeInkStyle
         let annotation = makeInkAnnotation(
             page: page,
             points: activePenPoints,
-            color: (activePenStyle ?? activeInkStyle).color,
-            lineWidth: (activePenStyle ?? activeInkStyle).lineWidth
+            color: style.color,
+            lineWidth: style.lineWidth
         )
         page.addAnnotation(annotation)
         activePenAnnotation = annotation
@@ -4454,4 +4518,9 @@ struct PageCommand {
 enum PageAction {
     case none
     case goToPage
+}
+
+struct SearchNavigationCommand {
+    let selection: PDFSelection?
+    let id: Int
 }

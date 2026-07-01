@@ -26,6 +26,19 @@ private struct OpenPDFTab: Identifiable {
     var favorites: [PDFPageFavorite]
 }
 
+private struct PDFSearchMatch: Identifiable {
+    let id: String
+    let pageNumber: Int
+    let snippet: String
+    let selection: PDFSelection
+}
+
+private struct PDFSearchPageGroup: Identifiable {
+    var id: Int { pageNumber }
+    let pageNumber: Int
+    let matches: [PDFSearchMatch]
+}
+
 struct ContentView: View {
     private let readingPositionStore = ReadingPositionStore()
     private let annotationSettingsStore = AnnotationSettingsStore()
@@ -87,6 +100,10 @@ struct ContentView: View {
     @State private var selectedSidebarMode: ReaderSidebarMode = .bookmarks
     @State private var pageFavorites: [PDFPageFavorite] = []
     @State private var sidebarEditingDismissSignal: Int = 0
+    @State private var searchText: String = ""
+    @State private var searchDismissSignal: Int = 0
+    @State private var searchNavigationCommand = SearchNavigationCommand(selection: nil, id: 0)
+    @State private var searchResultScrollPositions: [String: String] = [:]
 
     init() {
         let annotationSettings = AnnotationSettingsStore().load()
@@ -139,9 +156,18 @@ struct ContentView: View {
                     revealPDFTabInFinder(tab.id)
                 }
             )
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    dismissSearchFocus()
+                }
+            )
 
             ReaderToolbarView(
                 selectedAnnotationTool: $selectedAnnotationTool,
+                searchText: $searchText,
+                dismissSignal: searchDismissSignal,
+                dismissSearch: dismissSearchFocus,
+                showsSearchField: pdfDocument != nil,
                 openPDF: requestOpenPDF,
                 zoomOut: { sendZoomCommand(.zoomOut) },
                 zoomIn: { sendZoomCommand(.zoomIn) },
@@ -164,6 +190,11 @@ struct ContentView: View {
                             }
                         )
                             .frame(width: clampedSidebarWidth(for: geometry.size.width))
+                            .simultaneousGesture(
+                                TapGesture().onEnded {
+                                    dismissSearchFocus()
+                                }
+                            )
 
                         SidebarResizeHandleView(
                             onDragStarted: {
@@ -194,6 +225,7 @@ struct ContentView: View {
                                     document: document,
                                     zoomCommand: $zoomCommand,
                                     pageCommand: $pageCommand,
+                                    searchNavigationCommand: $searchNavigationCommand,
                                     currentPageNumber: $currentPageNumber,
                                     totalPageCount: $totalPageCount,
                                     suppressNextPenDrawingClick: $suppressNextPenDrawingClick,
@@ -205,6 +237,11 @@ struct ContentView: View {
                                     selectedGeometricShape: selectedGeometricShape,
                                     eraserStyle: eraserStyle,
                                     textBoxStyle: textBoxStyle,
+                                    searchSelections: searchMatches.map(\.selection),
+                                    onPDFBrowseInteraction: {
+                                        sidebarEditingDismissSignal += 1
+                                        dismissSearchFocus()
+                                    },
                                     onDocumentModified: markPDFAsModified
                                 ) { previousPageNumber, currentPageNumber in
                                     rememberPageChange(
@@ -231,11 +268,6 @@ struct ContentView: View {
                                 }
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .simultaneousGesture(
-                                TapGesture().onEnded {
-                                    sidebarEditingDismissSignal += 1
-                                }
-                            )
                         } else {
                             VStack {
                                 Text("请选择一个 PDF 文件")
@@ -250,10 +282,27 @@ struct ContentView: View {
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 sidebarEditingDismissSignal += 1
+                                dismissSearchFocus()
                             }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if isSearchResultsVisible {
+                        SearchResultsSidebarView(
+                            groups: searchPageGroups,
+                            keyword: trimmedSearchText,
+                            scrollPositionID: searchResultScrollPositionBinding,
+                            jumpToMatch: jumpToSearchMatch
+                        )
+                            .frame(width: 230)
+                            .id(searchScrollMemoryKey ?? "search-results")
+                            .simultaneousGesture(
+                                TapGesture().onEnded {
+                                    dismissSearchFocus()
+                                }
+                            )
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -285,6 +334,7 @@ struct ContentView: View {
                         suppressNextPenDrawingClick = true
                     }
                 )
+                .offset(x: 21.5)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -709,6 +759,17 @@ struct ContentView: View {
         )
     }
 
+    private func dismissSearchFocus() {
+        searchDismissSignal += 1
+    }
+
+    private func jumpToSearchMatch(_ match: PDFSearchMatch) {
+        searchNavigationCommand = SearchNavigationCommand(
+            selection: match.selection,
+            id: searchNavigationCommand.id + 1
+        )
+    }
+
     private func markPDFAsModified() {
         hasUnsavedPDFChanges = true
         storeCurrentPDFTabState()
@@ -906,6 +967,8 @@ struct ContentView: View {
         totalPageCount = 0
         pageHistory = []
         pageFavorites = []
+        searchText = ""
+        searchNavigationCommand = SearchNavigationCommand(selection: nil, id: searchNavigationCommand.id + 1)
         selectedAnnotationTool = .browse
         suppressNextPenDrawingClick = false
     }
@@ -940,6 +1003,124 @@ struct ContentView: View {
                 title: tab.url.deletingPathExtension().lastPathComponent
             )
         }
+    }
+
+    private var isSearchResultsVisible: Bool {
+        pdfDocument != nil && !trimmedSearchText.isEmpty
+    }
+
+    private var trimmedSearchText: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var searchScrollMemoryKey: String? {
+        guard let currentPDFIdentifier,
+              !trimmedSearchText.isEmpty else {
+            return nil
+        }
+
+        return currentPDFIdentifier + "\u{1F}" + trimmedSearchText.lowercased()
+    }
+
+    private var searchResultScrollPositionBinding: Binding<String?> {
+        Binding(
+            get: {
+                guard let searchScrollMemoryKey else {
+                    return nil
+                }
+
+                return searchResultScrollPositions[searchScrollMemoryKey]
+            },
+            set: { newValue in
+                guard let searchScrollMemoryKey else {
+                    return
+                }
+
+                if let newValue {
+                    searchResultScrollPositions[searchScrollMemoryKey] = newValue
+                } else {
+                    searchResultScrollPositions.removeValue(forKey: searchScrollMemoryKey)
+                }
+            }
+        )
+    }
+
+    private var searchMatches: [PDFSearchMatch] {
+        guard let pdfDocument,
+              !trimmedSearchText.isEmpty else {
+            return []
+        }
+
+        return pdfDocument
+            .findString(trimmedSearchText, withOptions: .caseInsensitive)
+            .enumerated()
+            .compactMap { resultIndex, selection -> PDFSearchMatch? in
+                guard let page = selection.pages.first else {
+                    return nil
+                }
+
+                let pageIndex = pdfDocument.index(for: page)
+                guard pageIndex != NSNotFound else {
+                    return nil
+                }
+
+                return PDFSearchMatch(
+                    id: "\(pageIndex + 1)-\(resultIndex)",
+                    pageNumber: pageIndex + 1,
+                    snippet: searchSnippet(for: selection, on: page),
+                    selection: selection
+                )
+            }
+    }
+
+    private var searchPageGroups: [PDFSearchPageGroup] {
+        let matches = searchMatches
+        let groupedMatches = Dictionary(grouping: matches, by: \.pageNumber)
+
+        return groupedMatches
+            .keys
+            .sorted()
+            .compactMap { pageNumber in
+                guard let matches = groupedMatches[pageNumber] else {
+                    return nil
+                }
+
+                return PDFSearchPageGroup(pageNumber: pageNumber, matches: matches)
+            }
+    }
+
+    private func searchSnippet(for selection: PDFSelection, on page: PDFPage) -> String {
+        let bounds = selection.bounds(for: page)
+        let expandedBounds = bounds.insetBy(dx: -150, dy: -18)
+        let rawSnippet = page.selection(for: expandedBounds)?.string ?? selection.string ?? trimmedSearchText
+        let collapsed = rawSnippet
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        guard collapsed.count > 220 else {
+            return collapsed
+        }
+
+        return clippedSnippet(collapsed, keyword: trimmedSearchText, maxLength: 220)
+    }
+
+    private func clippedSnippet(_ text: String, keyword: String, maxLength: Int) -> String {
+        guard text.count > maxLength else {
+            return text
+        }
+
+        let lowerText = text.lowercased()
+        let lowerKeyword = keyword.lowercased()
+        let keywordRange = lowerText.range(of: lowerKeyword)
+        let keywordOffset = keywordRange.map { lowerText.distance(from: lowerText.startIndex, to: $0.lowerBound) } ?? text.count / 2
+        let startOffset = max(0, keywordOffset - maxLength / 2)
+        let endOffset = min(text.count, startOffset + maxLength)
+        let startIndex = text.index(text.startIndex, offsetBy: startOffset)
+        let endIndex = text.index(text.startIndex, offsetBy: endOffset)
+        let prefix = startOffset > 0 ? "..." : ""
+        let suffix = endOffset < text.count ? "..." : ""
+        return prefix + String(text[startIndex..<endIndex]) + suffix
     }
 
     private var sidebarBookmarks: [PDFBookmarkItem] {
@@ -1015,6 +1196,86 @@ struct ContentView: View {
         }
 
         return nil
+    }
+}
+
+private struct SearchResultsSidebarView: View {
+    let groups: [PDFSearchPageGroup]
+    let keyword: String
+    @Binding var scrollPositionID: String?
+    let jumpToMatch: (PDFSearchMatch) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(groups) { group in
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.48))
+                        .frame(height: 2.4)
+                        .padding(.top, 10)
+
+                    Text("\(group.pageNumber)")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.primary.opacity(0.86))
+                        .padding(.top, 9)
+                        .padding(.horizontal, 10)
+
+                    ForEach(Array(group.matches.enumerated()), id: \.element.id) { index, match in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.20))
+                                .frame(height: 1)
+                                .padding(.horizontal, 10)
+                        }
+
+                        Button {
+                            jumpToMatch(match)
+                        } label: {
+                            Text(highlightedSnippet(match.snippet))
+                                .font(.system(size: 12))
+                                .foregroundColor(.primary.opacity(0.82))
+                                .lineLimit(5)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(match.id)
+                    }
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollPosition(id: $scrollPositionID, anchor: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.gray.opacity(0.08))
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.12))
+                .frame(width: 1)
+        }
+    }
+
+    private func highlightedSnippet(_ snippet: String) -> AttributedString {
+        var attributed = AttributedString(snippet)
+        guard !keyword.isEmpty else {
+            return attributed
+        }
+
+        let lowerSnippet = snippet.lowercased()
+        let lowerKeyword = keyword.lowercased()
+        var searchStart = lowerSnippet.startIndex
+
+        while let range = lowerSnippet.range(of: lowerKeyword, range: searchStart..<lowerSnippet.endIndex) {
+            if let attributedRange = Range(range, in: attributed) {
+                attributed[attributedRange].backgroundColor = Color(nsColor: .selectedTextBackgroundColor)
+            }
+            searchStart = range.upperBound
+        }
+
+        return attributed
     }
 }
 

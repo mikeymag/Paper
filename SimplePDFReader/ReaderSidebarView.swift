@@ -5,6 +5,7 @@
 
 import SwiftUI
 import UniformTypeIdentifiers
+import AppKit
 
 enum ReaderSidebarMode: Equatable {
     case bookmarks
@@ -35,6 +36,11 @@ struct PDFPageFavorite: Identifiable, Equatable, Codable {
     }
 }
 
+private struct FavoriteDeleteMenuState {
+    let favoriteID: UUID
+    let location: CGPoint
+}
+
 struct ReaderSidebarView: View {
     @Binding var selectedMode: ReaderSidebarMode
     let bookmarks: [PDFBookmarkItem]
@@ -48,6 +54,7 @@ struct ReaderSidebarView: View {
     @State private var editingFavoriteID: UUID?
     @State private var editingFavoriteTitle = ""
     @State private var draggingFavoriteID: UUID?
+    @State private var deleteMenuState: FavoriteDeleteMenuState?
     @FocusState private var focusedFavoriteID: UUID?
 
     var body: some View {
@@ -65,6 +72,7 @@ struct ReaderSidebarView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.gray.opacity(0.08))
         .onChange(of: dismissEditingSignal) { _, _ in
+            deleteMenuState = nil
             finishFavoriteRename()
         }
         .onChange(of: focusedFavoriteID) { _, newValue in
@@ -98,6 +106,7 @@ struct ReaderSidebarView: View {
         Button {
             selectedMode = mode
             finishFavoriteRename()
+            deleteMenuState = nil
         } label: {
             ZStack {
                 Rectangle()
@@ -162,34 +171,37 @@ struct ReaderSidebarView: View {
 
             Divider()
 
-            ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .fill(Color.white.opacity(0.001))
+            GeometryReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(favorites) { favorite in
+                                favoriteRow(for: favorite)
+                                    .onDrag {
+                                        draggingFavoriteID = favorite.id
+                                        return NSItemProvider(object: favorite.id.uuidString as NSString)
+                                    }
+                                    .onDrop(
+                                        of: [.plainText],
+                                        delegate: FavoriteDropDelegate(
+                                            target: favorite,
+                                            favorites: $favorites,
+                                            draggingFavoriteID: $draggingFavoriteID,
+                                            onFavoritesChanged: onFavoritesChanged
+                                        )
+                                    )
+                            }
+                        }
+                        .padding(.top, 6)
+
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .topLeading)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         finishFavoriteRename()
+                        deleteMenuState = nil
                     }
-
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(favorites) { favorite in
-                            favoriteRow(for: favorite)
-                                .onDrag {
-                                    draggingFavoriteID = favorite.id
-                                    return NSItemProvider(object: favorite.id.uuidString as NSString)
-                                }
-                                .onDrop(
-                                    of: [.plainText],
-                                    delegate: FavoriteDropDelegate(
-                                        target: favorite,
-                                        favorites: $favorites,
-                                        draggingFavoriteID: $draggingFavoriteID,
-                                        onFavoritesChanged: onFavoritesChanged
-                                    )
-                                )
-                        }
-                    }
-                    .padding(.top, 6)
                 }
             }
         }
@@ -222,6 +234,7 @@ struct ReaderSidebarView: View {
         .frame(height: 31)
         .contentShape(Rectangle())
         .onTapGesture {
+            deleteMenuState = nil
             if editingFavoriteID == nil {
                 jumpToPage(favorite.pageNumber)
             } else if editingFavoriteID != favorite.id {
@@ -230,11 +243,42 @@ struct ReaderSidebarView: View {
             }
         }
         .onTapGesture(count: 2) {
+            deleteMenuState = nil
             beginFavoriteRename(favorite)
         }
-        .contextMenu {
-            Button("删除") {
-                deleteFavorite(favorite)
+        .overlay {
+            RightClickCatcher { location in
+                finishFavoriteRename()
+                deleteMenuState = FavoriteDeleteMenuState(
+                    favoriteID: favorite.id,
+                    location: location
+                )
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if let deleteMenuState,
+               deleteMenuState.favoriteID == favorite.id {
+                Button {
+                    deleteFavorite(favorite)
+                    self.deleteMenuState = nil
+                } label: {
+                    Text("删除")
+                        .font(.system(size: 13))
+                        .foregroundColor(.primary.opacity(0.82))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(Color(nsColor: .windowBackgroundColor))
+                                .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
+                        )
+                }
+                .buttonStyle(.plain)
+                .offset(
+                    x: deleteMenuState.location.x,
+                    y: deleteMenuState.location.y + 5
+                )
+                .zIndex(10)
             }
         }
     }
@@ -287,6 +331,7 @@ struct ReaderSidebarView: View {
     private func deleteFavorite(_ favorite: PDFPageFavorite) {
         favorites.removeAll { $0.id == favorite.id }
         onFavoritesChanged()
+        deleteMenuState = nil
         if editingFavoriteID == favorite.id {
             editingFavoriteID = nil
             editingFavoriteTitle = ""
@@ -319,6 +364,33 @@ private struct FavoriteDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         draggingFavoriteID = nil
         return true
+    }
+}
+
+private struct RightClickCatcher: NSViewRepresentable {
+    let onRightClick: (CGPoint) -> Void
+
+    func makeNSView(context: Context) -> RightClickCatchingView {
+        let view = RightClickCatchingView()
+        view.onRightClick = onRightClick
+        return view
+    }
+
+    func updateNSView(_ nsView: RightClickCatchingView, context: Context) {
+        nsView.onRightClick = onRightClick
+    }
+}
+
+private final class RightClickCatchingView: NSView {
+    var onRightClick: ((CGPoint) -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        NSApp.currentEvent?.type == .rightMouseDown ? self : nil
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let location = convert(event.locationInWindow, from: nil)
+        onRightClick?(location)
     }
 }
 
