@@ -13,6 +13,9 @@ struct ReaderToolbarView: View {
     let showsSearchField: Bool
 
     let openPDF: () -> Void
+    let saveCurrentPDF: () -> Void
+    let saveCurrentPDFAs: () -> Void
+    let quitApp: () -> Void
     let zoomOut: () -> Void
     let zoomIn: () -> Void
     let fitWidth: () -> Void
@@ -20,34 +23,69 @@ struct ReaderToolbarView: View {
     var body: some View {
         ZStack {
             HStack(spacing: 10) {
-                Button("打开 PDF") {
+                Button {
                     dismissSearch()
                     openPDF()
+                } label: {
+                    OpenPDFIcon()
+                        .stroke(Color.primary.opacity(0.72), lineWidth: 1.55)
+                        .frame(width: 18, height: 18)
+                }
+                .help("打开 PDF")
+                .contextMenu {
+                    Button("保存") {
+                        saveCurrentPDF()
+                    }
+
+                    Button("另存为") {
+                        saveCurrentPDFAs()
+                    }
+
+                    Button("退出") {
+                        quitApp()
+                    }
                 }
 
                 Divider()
                     .frame(height: 24)
 
-                Button("−") {
+                Button {
                     dismissSearch()
                     zoomOut()
+                } label: {
+                    ZoomSymbolIcon(kind: .minus)
+                        .stroke(Color.primary.opacity(0.72), lineWidth: 1.55)
+                        .frame(width: 12, height: 12)
+                        .frame(width: 18, height: 18)
                 }
-                .font(.title2)
+                .help("缩小")
 
-                Button("+") {
+                Button {
                     dismissSearch()
                     zoomIn()
+                } label: {
+                    ZoomSymbolIcon(kind: .plus)
+                        .stroke(Color.primary.opacity(0.72), lineWidth: 1.55)
+                        .frame(width: 12, height: 12)
+                        .frame(width: 18, height: 18)
                 }
-                .font(.title2)
+                .help("放大")
 
-                Button("适应宽度") {
+                Button {
                     dismissSearch()
                     fitWidth()
+                } label: {
+                    FitWidthIcon()
+                        .stroke(Color.primary.opacity(0.72), lineWidth: 1.45)
+                        .frame(width: 21.85, height: 16.1)
+                        .frame(width: 23, height: 18)
                 }
+                .help("适应宽度")
 
                 Spacer()
             }
-            .padding(.horizontal, 8)
+            .padding(.leading, 18)
+            .padding(.trailing, 8)
 
             HStack(spacing: 26.4) {
                 annotationToolButton(.pen) {
@@ -119,6 +157,83 @@ struct ReaderToolbarView: View {
     private func toggleAnnotationTool(_ tool: AnnotationTool) {
         dismissSearch()
         selectedAnnotationTool = selectedAnnotationTool == tool ? .browse : tool
+    }
+}
+
+struct OpenPDFIcon: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let pageRect = CGRect(
+            x: rect.minX + rect.width * 0.22,
+            y: rect.minY + rect.height * 0.10,
+            width: rect.width * 0.56,
+            height: rect.height * 0.78
+        )
+        let foldSize = min(pageRect.width, pageRect.height) * 0.22
+
+        path.move(to: CGPoint(x: pageRect.minX, y: pageRect.minY))
+        path.addLine(to: CGPoint(x: pageRect.maxX - foldSize, y: pageRect.minY))
+        path.addLine(to: CGPoint(x: pageRect.maxX, y: pageRect.minY + foldSize))
+        path.addLine(to: CGPoint(x: pageRect.maxX, y: pageRect.maxY))
+        path.addLine(to: CGPoint(x: pageRect.minX, y: pageRect.maxY))
+        path.closeSubpath()
+
+        path.move(to: CGPoint(x: pageRect.maxX - foldSize, y: pageRect.minY))
+        path.addLine(to: CGPoint(x: pageRect.maxX - foldSize, y: pageRect.minY + foldSize))
+        path.addLine(to: CGPoint(x: pageRect.maxX, y: pageRect.minY + foldSize))
+        return path
+    }
+}
+
+private struct ZoomSymbolIcon: Shape {
+    enum Kind {
+        case minus
+        case plus
+    }
+
+    let kind: Kind
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX + rect.width * 0.18, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX - rect.width * 0.18, y: rect.midY))
+
+        if kind == .plus {
+            path.move(to: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.18))
+            path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - rect.height * 0.18))
+        }
+
+        return path
+    }
+}
+
+private struct FitWidthIcon: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sideInset = rect.width * 0.10
+        let arrowInset = rect.width * 0.26
+        let centerY = rect.midY
+        let topY = rect.minY + rect.height * 0.16
+        let bottomY = rect.maxY - rect.height * 0.16
+
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX + sideInset, y: topY))
+        path.addLine(to: CGPoint(x: rect.minX + sideInset, y: bottomY))
+        path.move(to: CGPoint(x: rect.maxX - sideInset, y: topY))
+        path.addLine(to: CGPoint(x: rect.maxX - sideInset, y: bottomY))
+
+        path.move(to: CGPoint(x: rect.minX + arrowInset, y: centerY))
+        path.addLine(to: CGPoint(x: rect.maxX - arrowInset, y: centerY))
+
+        path.move(to: CGPoint(x: rect.minX + arrowInset, y: centerY))
+        path.addLine(to: CGPoint(x: rect.minX + arrowInset + rect.width * 0.09, y: centerY - rect.height * 0.13))
+        path.move(to: CGPoint(x: rect.minX + arrowInset, y: centerY))
+        path.addLine(to: CGPoint(x: rect.minX + arrowInset + rect.width * 0.09, y: centerY + rect.height * 0.13))
+
+        path.move(to: CGPoint(x: rect.maxX - arrowInset, y: centerY))
+        path.addLine(to: CGPoint(x: rect.maxX - arrowInset - rect.width * 0.09, y: centerY - rect.height * 0.13))
+        path.move(to: CGPoint(x: rect.maxX - arrowInset, y: centerY))
+        path.addLine(to: CGPoint(x: rect.maxX - arrowInset - rect.width * 0.09, y: centerY + rect.height * 0.13))
+        return path
     }
 }
 

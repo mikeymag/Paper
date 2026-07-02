@@ -95,6 +95,7 @@ struct ContentView: View {
     @State private var pendingPDFName: String = ""
     @State private var pendingTabLimitNewTab: OpenPDFTab?
     @State private var pendingTabLimitOldestTabID: String?
+    @State private var pendingQuitTabIDs: [String] = []
     @State private var sidebarWidth: CGFloat = 220
     @State private var sidebarDragStartWidth: CGFloat?
     @State private var selectedSidebarMode: ReaderSidebarMode = .bookmarks
@@ -169,6 +170,9 @@ struct ContentView: View {
                 dismissSearch: dismissSearchFocus,
                 showsSearchField: pdfDocument != nil,
                 openPDF: requestOpenPDF,
+                saveCurrentPDF: saveCurrentPDFFromToolbarMenu,
+                saveCurrentPDFAs: saveCurrentPDFAsFromToolbarMenu,
+                quitApp: requestQuitApplication,
                 zoomOut: { sendZoomCommand(.zoomOut) },
                 zoomIn: { sendZoomCommand(.zoomIn) },
                 fitWidth: { sendZoomCommand(.fitWidth) }
@@ -274,9 +278,18 @@ struct ContentView: View {
                                     .font(.title2)
                                     .foregroundColor(.secondary)
 
-                                Text("点击左上角的“打开 PDF”开始阅读")
-                                    .foregroundColor(.secondary)
-                                    .padding(.top, 4)
+                                HStack(spacing: 6) {
+                                    Text("点击左上角的")
+                                        .foregroundColor(.secondary)
+
+                                    OpenPDFIcon()
+                                        .stroke(Color.secondary, lineWidth: 1.4)
+                                        .frame(width: 17, height: 17)
+
+                                    Text("开始阅读")
+                                        .foregroundColor(.secondary)
+                                }
+                                .padding(.top, 4)
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .contentShape(Rectangle())
@@ -394,6 +407,113 @@ struct ContentView: View {
 
     private func requestOpenPDF() {
         presentOpenPDFPanel()
+    }
+
+    private func saveCurrentPDFFromToolbarMenu() {
+        storeCurrentPDFTabState()
+        saveCurrentPDFChanges()
+    }
+
+    private func saveCurrentPDFAsFromToolbarMenu() {
+        storeCurrentPDFTabState()
+
+        guard let selectedPDFTabID,
+              let tab = openPDFTabs.first(where: { $0.id == selectedPDFTabID }) else {
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = defaultSaveAsFilename(for: tab.url)
+        panel.directoryURL = tab.url.deletingLastPathComponent()
+
+        guard panel.runModal() == .OK,
+              let targetURL = panel.url else {
+            return
+        }
+
+        tab.document.write(to: targetURL)
+        let targetIdentifier = readingPositionStore.identifier(for: targetURL)
+        pageFavoriteStore.save(
+            favorites: tab.favorites,
+            for: targetIdentifier,
+            maxPageCount: tab.totalPageCount
+        )
+    }
+
+    private func defaultSaveAsFilename(for url: URL) -> String {
+        let folderURL = url.deletingLastPathComponent()
+        let baseName = url.deletingPathExtension().lastPathComponent
+        let fileExtension = url.pathExtension.isEmpty ? "pdf" : url.pathExtension
+        var copyIndex = 1
+
+        while true {
+            let candidate = "\(baseName) (\(copyIndex)).\(fileExtension)"
+            let candidateURL = folderURL.appendingPathComponent(candidate)
+
+            if !FileManager.default.fileExists(atPath: candidateURL.path) {
+                return candidate
+            }
+
+            copyIndex += 1
+        }
+    }
+
+    private func requestQuitApplication() {
+        storeCurrentPDFTabState()
+        let unsavedTabIDs = openPDFTabs.filter { $0.hasUnsavedChanges }.map(\.id)
+
+        guard !unsavedTabIDs.isEmpty else {
+            isTerminatingAfterConfirmation = true
+            NSApp.terminate(nil)
+            return
+        }
+
+        beginQuitConfirmation(for: unsavedTabIDs)
+    }
+
+    private func beginQuitConfirmation(for tabIDs: [String]) {
+        pendingQuitTabIDs = tabIDs
+        promptNextPendingQuitTab()
+    }
+
+    private func promptNextPendingQuitTab() {
+        guard let nextTabID = pendingQuitTabIDs.first else {
+            pendingCloseAction = .quitApp
+            continuePendingClose()
+            return
+        }
+
+        guard let tab = openPDFTabs.first(where: { $0.id == nextTabID }) else {
+            pendingQuitTabIDs.removeFirst()
+            promptNextPendingQuitTab()
+            return
+        }
+
+        if selectedPDFTabID != nextTabID {
+            loadPDFTab(tab)
+            sendZoomCommand(.fitWidth)
+            restoreReadingPosition(tab.currentPageNumber)
+        }
+
+        pendingCloseAction = .quitApp
+        DispatchQueue.main.async {
+            isShowingSaveConfirmation = true
+        }
+    }
+
+    private func continuePendingQuitAfterCurrentChoice() {
+        if !pendingQuitTabIDs.isEmpty {
+            pendingQuitTabIDs.removeFirst()
+        }
+
+        pendingCloseAction = nil
+        isShowingSaveConfirmation = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            promptNextPendingQuitTab()
+        }
     }
 
     private func presentOpenPDFPanel() {
@@ -782,13 +902,12 @@ struct ContentView: View {
 
     private func handleAppTerminationRequest() -> Bool {
         storeCurrentPDFTabState()
-        let hasAnyUnsavedChanges = openPDFTabs.contains { $0.hasUnsavedChanges }
-        guard hasAnyUnsavedChanges, !isTerminatingAfterConfirmation else {
+        let unsavedTabIDs = openPDFTabs.filter { $0.hasUnsavedChanges }.map(\.id)
+        guard !unsavedTabIDs.isEmpty, !isTerminatingAfterConfirmation else {
             return false
         }
 
-        pendingCloseAction = .quitApp
-        isShowingSaveConfirmation = true
+        beginQuitConfirmation(for: unsavedTabIDs)
         return true
     }
 
@@ -819,9 +938,10 @@ struct ContentView: View {
             }
 
         case .quitApp:
-            saveAllPDFTabChanges()
-            hasUnsavedPDFChanges = false
-            continuePendingClose()
+            if let tabID = pendingQuitTabIDs.first {
+                savePDFTabChanges(tabID)
+            }
+            continuePendingQuitAfterCurrentChoice()
         }
     }
 
@@ -856,15 +976,26 @@ struct ContentView: View {
                 cancelPendingClose()
             }
 
-        case .openPDF, .quitApp:
+        case .openPDF:
             hasUnsavedPDFChanges = false
             continuePendingClose()
+
+        case .quitApp:
+            if let tabID = pendingQuitTabIDs.first,
+               let index = openPDFTabs.firstIndex(where: { $0.id == tabID }) {
+                openPDFTabs[index].hasUnsavedChanges = false
+                if selectedPDFTabID == tabID {
+                    hasUnsavedPDFChanges = false
+                }
+            }
+            continuePendingQuitAfterCurrentChoice()
         }
     }
 
     private func cancelPendingClose() {
         pendingCloseAction = nil
         clearPendingTabLimitReplacement()
+        pendingQuitTabIDs = []
     }
 
     private func clearPendingTabLimitReplacement() {
