@@ -1021,7 +1021,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         let viewPoint = convert(point, from: page)
         let maxWidth = textInputMaxWidth(from: point, on: page)
         let editHeight = initialTextInputHeight(for: font)
-        let textView = NSTextView(
+        let textView = FormulaTextView(
             frame: NSRect(
                 x: viewPoint.x,
                 y: viewPoint.y - editHeight,
@@ -1053,7 +1053,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         let viewPoint = convert(origin, from: textBox.page)
         let maxWidth = max(textInputMaxWidth(from: origin, on: textBox.page), viewRect(forPageRect: textBox.rect, on: textBox.page).width)
         let height = textInputHeight(for: textBox.text, font: font)
-        let textView = NSTextView(
+        let textView = FormulaTextView(
             frame: NSRect(
                 x: viewPoint.x,
                 y: viewPoint.y - height,
@@ -1142,6 +1142,11 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         let paragraphStyle = textBoxParagraphStyle(lineHeight: textBoxLineHeight(for: font))
 
         textView.delegate = self
+        if let formulaTextView = textView as? FormulaTextView {
+            formulaTextView.onConvertSelectedTeX = { [weak self] in
+                self?.resizeActiveTextViewForLineCountChange()
+            }
+        }
         textView.font = font
         textView.textColor = style.color
         textView.defaultParagraphStyle = paragraphStyle
@@ -1238,9 +1243,13 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         }
 
         guard !text.isEmpty else {
-            if let editingAnnotation,
-               editingAnnotation.page == nil {
-                page.addAnnotation(editingAnnotation)
+            if let editingAnnotation {
+                annotationUndoStack.append(.erasedAnnotations(
+                    removedStrokes: [],
+                    addedStrokes: [],
+                    removedAnnotations: [PDFAnnotationUndoItem(page: page, annotation: editingAnnotation)]
+                ))
+                onDocumentModified?()
             }
             return
         }
@@ -1384,6 +1393,10 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
             return nil
         }
 
+        return editableTextBox(from: annotation, on: page)
+    }
+
+    private func editableTextBox(from annotation: PDFAnnotation, on page: PDFPage) -> EditableTextBox {
         return EditableTextBox(
             page: page,
             annotation: annotation,
@@ -3554,6 +3567,7 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         }
 
         window?.makeFirstResponder(self)
+        eraseTextBoxes(on: eraserLocation.page, at: eraserLocation.point)
 
         switch eraserStyle.mode {
         case .wholeStroke:
@@ -3633,6 +3647,40 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         onDocumentModified?()
     }
 
+    private func eraseTextBoxes(on page: PDFPage, at point: CGPoint) {
+        let matchingTextBoxes = page.annotations.compactMap { annotation -> PDFAnnotationUndoItem? in
+            guard annotation.type == "FreeText",
+                  textBoxIntersectsEraser(annotation, at: point) else {
+                return nil
+            }
+
+            return PDFAnnotationUndoItem(page: page, annotation: annotation)
+        }
+
+        guard !matchingTextBoxes.isEmpty else {
+            return
+        }
+
+        recordEraserUndo(removedAnnotations: matchingTextBoxes)
+
+        for item in matchingTextBoxes {
+            if let activeTextBox,
+               activeTextBox.annotation === item.annotation {
+                finishActiveTextBoxEditing()
+            }
+            page.removeAnnotation(item.annotation)
+        }
+
+        onDocumentModified?()
+    }
+
+    private func textBoxIntersectsEraser(_ annotation: PDFAnnotation, at point: CGPoint) -> Bool {
+        annotation.bounds.insetBy(
+            dx: -eraserEffectiveDiameter / 2,
+            dy: -eraserEffectiveDiameter / 2
+        ).contains(point)
+    }
+
     private func beginEraserUndoGroup() {
         activeEraserUndoGroup = EraserUndoGroup()
     }
@@ -3644,13 +3692,14 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
 
         activeEraserUndoGroup = nil
 
-        guard !group.removedStrokes.isEmpty || !group.addedStrokes.isEmpty else {
+        guard !group.removedStrokes.isEmpty || !group.addedStrokes.isEmpty || !group.removedAnnotations.isEmpty else {
             return
         }
 
-        annotationUndoStack.append(.erasedStrokes(
+        annotationUndoStack.append(.erasedAnnotations(
             removedStrokes: group.removedStrokes,
-            addedStrokes: group.addedStrokes
+            addedStrokes: group.addedStrokes,
+            removedAnnotations: group.removedAnnotations
         ))
     }
 
@@ -3660,6 +3709,14 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         }
 
         activeEraserUndoGroup?.record(removedStrokes: removedStrokes, addedStrokes: addedStrokes)
+    }
+
+    private func recordEraserUndo(removedAnnotations: [PDFAnnotationUndoItem]) {
+        if activeEraserUndoGroup == nil {
+            beginEraserUndoGroup()
+        }
+
+        activeEraserUndoGroup?.record(removedAnnotations: removedAnnotations)
     }
 
     private func strokeIntersectsEraser(_ stroke: TrackedInkStroke, at point: CGPoint) -> Bool {
@@ -4195,6 +4252,24 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
                 trackedInkStrokes[ObjectIdentifier(stroke.annotation)] = stroke
             }
 
+        case .erasedAnnotations(let removedStrokes, let addedStrokes, let removedAnnotations):
+            for stroke in addedStrokes {
+                stroke.page.removeAnnotation(stroke.annotation)
+                trackedInkStrokes.removeValue(forKey: ObjectIdentifier(stroke.annotation))
+            }
+
+            for stroke in removedStrokes {
+                stroke.page.addAnnotation(stroke.annotation)
+                trackedInkStrokes[ObjectIdentifier(stroke.annotation)] = stroke
+            }
+
+            for item in removedAnnotations {
+                let alreadyOnPage = item.page.annotations.contains { $0 === item.annotation }
+                if !alreadyOnPage {
+                    item.page.addAnnotation(item.annotation)
+                }
+            }
+
         case .deselectedAnnotation(let stroke, let index):
             guard !selectedAnnotationStrokes.contains(where: { ObjectIdentifier($0.annotation) == ObjectIdentifier(stroke.annotation) }) else {
                 return
@@ -4352,6 +4427,7 @@ private enum AnnotationUndoAction {
     case changedTextBox(page: PDFPage, annotation: PDFAnnotation, oldRect: CGRect, oldFontSize: CGFloat, newRect: CGRect, newFontSize: CGFloat)
     case changedTextBoxContent(page: PDFPage, annotation: PDFAnnotation, oldText: String, oldRect: CGRect, oldFontSize: CGFloat, newText: String, newRect: CGRect, newFontSize: CGFloat)
     case erasedStrokes(removedStrokes: [TrackedInkStroke], addedStrokes: [TrackedInkStroke])
+    case erasedAnnotations(removedStrokes: [TrackedInkStroke], addedStrokes: [TrackedInkStroke], removedAnnotations: [PDFAnnotationUndoItem])
     case deselectedAnnotation(stroke: TrackedInkStroke, index: Int)
 }
 
@@ -4463,9 +4539,308 @@ private struct EditableTextBox {
     var handleAnnotations: [PDFAnnotation]
 }
 
+private final class FormulaTextView: NSTextView {
+    var onConvertSelectedTeX: (() -> Void)?
+    private var lastControlPressTime: TimeInterval = 0
+    private var formulaUndoStack: [FormulaConversionUndo] = []
+
+    override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command),
+           event.charactersIgnoringModifiers?.lowercased() == "z",
+           undoLastFormulaConversion() {
+            return
+        }
+
+        super.keyDown(with: event)
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            let eventTime = event.timestamp
+            defer {
+                lastControlPressTime = eventTime
+            }
+
+            if eventTime - lastControlPressTime <= 0.45,
+               convertSelectedOrDelimitedTeX() {
+                lastControlPressTime = 0
+                return
+            }
+        }
+
+        super.flagsChanged(with: event)
+    }
+
+    private func convertSelectedOrDelimitedTeX() -> Bool {
+        let range = selectedRange()
+
+        if range.length > 0 {
+            return convertTeX(in: range)
+        }
+
+        guard let delimitedRange = delimitedTeXRange(near: range.location) else {
+            return false
+        }
+
+        return convertTeX(in: delimitedRange)
+    }
+
+    private func convertTeX(in range: NSRange) -> Bool {
+        guard let stringRange = Range(range, in: string) else {
+            return false
+        }
+
+        let source = String(string[stringRange])
+        let strippedSource = source
+            .replacingOccurrences(of: "\\[", with: "")
+            .replacingOccurrences(of: "\\]", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let converted = SimpleTeXRenderer.render(strippedSource)
+
+        guard converted != source else {
+            return false
+        }
+
+        textStorage?.replaceCharacters(in: range, with: converted)
+        formulaUndoStack.append(FormulaConversionUndo(
+            range: NSRange(location: range.location, length: converted.utf16.count),
+            originalText: source
+        ))
+        setSelectedRange(NSRange(location: range.location + converted.utf16.count, length: 0))
+        didChangeText()
+        onConvertSelectedTeX?()
+        return true
+    }
+
+    private func undoLastFormulaConversion() -> Bool {
+        guard let undoItem = formulaUndoStack.popLast(),
+              undoItem.range.location + undoItem.range.length <= (string as NSString).length else {
+            return false
+        }
+
+        textStorage?.replaceCharacters(in: undoItem.range, with: undoItem.originalText)
+        setSelectedRange(NSRange(location: undoItem.range.location, length: undoItem.originalText.utf16.count))
+        didChangeText()
+        onConvertSelectedTeX?()
+        return true
+    }
+
+    private func delimitedTeXRange(near location: Int) -> NSRange? {
+        let fullText = string as NSString
+        let searchLocation = min(max(location, 0), fullText.length)
+        let beforeRange = NSRange(location: 0, length: searchLocation)
+        let openingRange = fullText.range(of: "\\[", options: .backwards, range: beforeRange)
+
+        guard openingRange.location != NSNotFound else {
+            return nil
+        }
+
+        let afterOpeningLocation = openingRange.location + openingRange.length
+        let afterOpeningRange = NSRange(
+            location: afterOpeningLocation,
+            length: fullText.length - afterOpeningLocation
+        )
+        let closingRange = fullText.range(of: "\\]", options: [], range: afterOpeningRange)
+
+        guard closingRange.location != NSNotFound,
+              searchLocation <= closingRange.location + closingRange.length else {
+            return nil
+        }
+
+        return NSRange(
+            location: openingRange.location,
+            length: closingRange.location + closingRange.length - openingRange.location
+        )
+    }
+}
+
+private struct FormulaConversionUndo {
+    let range: NSRange
+    let originalText: String
+}
+
+private enum SimpleTeXRenderer {
+    static func render(_ source: String) -> String {
+        var index = source.startIndex
+        return parse(source, index: &index, stopAtClosingBrace: false, script: nil)
+    }
+
+    private static func parse(
+        _ source: String,
+        index: inout String.Index,
+        stopAtClosingBrace: Bool,
+        script: Script?
+    ) -> String {
+        var result = ""
+
+        while index < source.endIndex {
+            let character = source[index]
+
+            if stopAtClosingBrace, character == "}" {
+                source.formIndex(after: &index)
+                break
+            }
+
+            if character == "_" || character == "^" {
+                let targetScript: Script = character == "_" ? .sub : .super
+                source.formIndex(after: &index)
+                result += parseScriptArgument(source, index: &index, script: targetScript)
+                continue
+            }
+
+            if character == "\\" {
+                result += parseCommand(source, index: &index, script: script)
+                continue
+            }
+
+            if character == "{" || character == "}" {
+                source.formIndex(after: &index)
+                continue
+            }
+
+            result += mapped(String(character), for: script)
+            source.formIndex(after: &index)
+        }
+
+        return result
+    }
+
+    private static func parseScriptArgument(
+        _ source: String,
+        index: inout String.Index,
+        script: Script
+    ) -> String {
+        guard index < source.endIndex else {
+            return ""
+        }
+
+        if source[index] == "{" {
+            source.formIndex(after: &index)
+            return parse(source, index: &index, stopAtClosingBrace: true, script: script)
+        }
+
+        let character = String(source[index])
+        source.formIndex(after: &index)
+        return mapped(character, for: script)
+    }
+
+    private static func parseCommand(
+        _ source: String,
+        index: inout String.Index,
+        script: Script?
+    ) -> String {
+        source.formIndex(after: &index)
+        let commandStart = index
+
+        while index < source.endIndex,
+              source[index].isLetter {
+            source.formIndex(after: &index)
+        }
+
+        let command = String(source[commandStart..<index])
+
+        if command == "frac" {
+            let numerator = parseOptionalBracedArgument(source, index: &index)
+            let denominator = parseOptionalBracedArgument(source, index: &index)
+            return "\(render(numerator))/\(render(denominator))"
+        }
+
+        let symbol = commandSymbols[command] ?? "\\\(command)"
+        return mapped(symbol, for: script)
+    }
+
+    private static func parseOptionalBracedArgument(_ source: String, index: inout String.Index) -> String {
+        guard index < source.endIndex,
+              source[index] == "{" else {
+            return ""
+        }
+
+        source.formIndex(after: &index)
+        let argumentStart = index
+        var depth = 1
+
+        while index < source.endIndex {
+            if source[index] == "{" {
+                depth += 1
+            } else if source[index] == "}" {
+                depth -= 1
+                if depth == 0 {
+                    let argument = String(source[argumentStart..<index])
+                    source.formIndex(after: &index)
+                    return argument
+                }
+            }
+
+            source.formIndex(after: &index)
+        }
+
+        return String(source[argumentStart..<source.endIndex])
+    }
+
+    private static func mapped(_ value: String, for script: Script?) -> String {
+        guard let script else {
+            return value
+        }
+
+        return value.map { character in
+            let key = String(character)
+
+            switch script {
+            case .sub:
+                return subscriptCharacters[key] ?? key
+
+            case .super:
+                return superscriptCharacters[key] ?? key
+            }
+        }
+        .joined()
+    }
+
+    private enum Script {
+        case sub
+        case `super`
+    }
+
+    private static let commandSymbols: [String: String] = [
+        "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ",
+        "epsilon": "ε", "theta": "θ", "lambda": "λ", "mu": "μ",
+        "pi": "π", "rho": "ρ", "sigma": "σ", "phi": "φ",
+        "omega": "ω", "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ",
+        "Lambda": "Λ", "Pi": "Π", "Sigma": "Σ", "Phi": "Φ",
+        "Omega": "Ω", "sum": "∑", "prod": "∏", "int": "∫",
+        "sqrt": "√", "infty": "∞", "leq": "≤", "geq": "≥",
+        "neq": "≠", "approx": "≈", "times": "×", "cdot": "·",
+        "pm": "±", "to": "→", "rightarrow": "→", "leftarrow": "←",
+        "cap": "∩", "cup": "∪", "in": "∈", "notin": "∉",
+        "subset": "⊂", "subseteq": "⊆"
+    ]
+
+    private static let subscriptCharacters: [String: String] = [
+        "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄",
+        "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
+        "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎",
+        "a": "ₐ", "e": "ₑ", "h": "ₕ", "i": "ᵢ", "j": "ⱼ",
+        "k": "ₖ", "l": "ₗ", "m": "ₘ", "n": "ₙ", "o": "ₒ",
+        "p": "ₚ", "r": "ᵣ", "s": "ₛ", "t": "ₜ", "u": "ᵤ",
+        "v": "ᵥ", "x": "ₓ"
+    ]
+
+    private static let superscriptCharacters: [String: String] = [
+        "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
+        "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
+        "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾",
+        "a": "ᵃ", "b": "ᵇ", "c": "ᶜ", "d": "ᵈ", "e": "ᵉ",
+        "f": "ᶠ", "g": "ᵍ", "h": "ʰ", "i": "ⁱ", "j": "ʲ",
+        "k": "ᵏ", "l": "ˡ", "m": "ᵐ", "n": "ⁿ", "o": "ᵒ",
+        "p": "ᵖ", "r": "ʳ", "s": "ˢ", "t": "ᵗ", "u": "ᵘ",
+        "v": "ᵛ", "w": "ʷ", "x": "ˣ", "y": "ʸ", "z": "ᶻ"
+    ]
+}
+
 private final class EraserUndoGroup {
     private(set) var removedStrokes: [TrackedInkStroke] = []
     private(set) var addedStrokes: [TrackedInkStroke] = []
+    private(set) var removedAnnotations: [PDFAnnotationUndoItem] = []
 
     func record(removedStrokes: [TrackedInkStroke], addedStrokes: [TrackedInkStroke]) {
         for stroke in removedStrokes {
@@ -4483,6 +4858,16 @@ private final class EraserUndoGroup {
 
             if !self.addedStrokes.contains(where: { ObjectIdentifier($0.annotation) == strokeID }) {
                 self.addedStrokes.append(stroke)
+            }
+        }
+    }
+
+    func record(removedAnnotations: [PDFAnnotationUndoItem]) {
+        for item in removedAnnotations {
+            let annotationID = ObjectIdentifier(item.annotation)
+
+            if !self.removedAnnotations.contains(where: { ObjectIdentifier($0.annotation) == annotationID }) {
+                self.removedAnnotations.append(item)
             }
         }
     }
