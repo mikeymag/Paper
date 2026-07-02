@@ -423,6 +423,13 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
     private var browseSelectionAnnotation: PDFAnnotation?
     private var selectedAnnotationStrokes: [TrackedInkStroke] = []
     private var selectedAnnotationOutlines: [PDFAnnotation] = []
+    private var linkPreviewView: PDFLinkPreviewView?
+    private var activeLinkPreviewKey: String?
+    private var activeLinkPreviewDestination: PDFDestination?
+    private var pendingLinkPreview: InternalLinkPreviewTarget?
+    private var linkPreviewTimer: Timer?
+    private weak var observedLinkPreviewClipView: NSClipView?
+    private let linkPreviewDelay: TimeInterval = 0.7
 
     private var isAnnotationDrawingTool: Bool {
         selectedAnnotationTool == .pen || selectedAnnotationTool == .highlighter
@@ -462,6 +469,18 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         )
         addTrackingArea(trackingArea)
         penTrackingArea = trackingArea
+        suppressPDFToolTips(in: self)
+        observeScrollViewForLinkPreviewDismissal()
+    }
+
+    deinit {
+        if let observedLinkPreviewClipView {
+            NotificationCenter.default.removeObserver(
+                self,
+                name: NSView.boundsDidChangeNotification,
+                object: observedLinkPreviewClipView
+            )
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -473,12 +492,14 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
     }
 
     override func go(to page: PDFPage) {
+        hideLinkPreview()
         performTrackedNavigation(to: page) {
             super.go(to: page)
         }
     }
 
     override func go(to destination: PDFDestination) {
+        hideLinkPreview()
         performTrackedNavigation(to: destination.page) {
             super.go(to: destination)
         }
@@ -502,19 +523,39 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
             return
         }
 
-        updateAnnotationCursor()
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser || selectedAnnotationTool == .textBox else {
-            super.mouseEntered(with: event)
+        if activeLinkPreviewDestination != nil {
+            NSCursor.arrow.set()
             return
         }
 
         updateAnnotationCursor()
     }
 
+    func view(
+        _ view: NSView,
+        stringForToolTip tag: NSView.ToolTipTag,
+        point: NSPoint,
+        userData data: UnsafeMutableRawPointer?
+    ) -> String {
+        ""
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser || selectedAnnotationTool == .textBox else {
+            super.mouseEntered(with: event)
+            suppressPDFToolTips(in: self)
+            updateLinkPreview(with: event)
+            return
+        }
+
+        suppressPDFToolTips(in: self)
+        updateAnnotationCursor()
+        updateLinkPreview(with: event)
+    }
+
     override func mouseExited(with event: NSEvent) {
+        hideLinkPreview()
+
         guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser || selectedAnnotationTool == .textBox else {
             super.mouseExited(with: event)
             return
@@ -526,13 +567,23 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
     override func mouseMoved(with event: NSEvent) {
         guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser || selectedAnnotationTool == .textBox else {
             super.mouseMoved(with: event)
+            suppressPDFToolTips(in: self)
+            updateLinkPreview(with: event)
             return
         }
 
+        suppressPDFToolTips(in: self)
         updateAnnotationCursor()
+        updateLinkPreview(with: event)
     }
 
     override func mouseDown(with event: NSEvent) {
+        if handleActiveLinkPreviewClick(with: event) {
+            return
+        }
+
+        hideLinkPreview()
+
         if selectedAnnotationTool == .textBox {
             handleTextBoxMouseDown(with: event)
             return
@@ -574,6 +625,8 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        hideLinkPreview()
+
         if selectedAnnotationTool == .textBox {
             handleTextBoxMouseDragged(with: event)
             return
@@ -606,6 +659,10 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if activeLinkPreviewDestination != nil {
+            return
+        }
+
         if selectedAnnotationTool == .textBox {
             handleTextBoxMouseUp(with: event)
             return
@@ -640,6 +697,8 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        hideLinkPreview()
+
         guard isAnnotationDrawingTool || selectedAnnotationTool == .eraser else {
             super.scrollWheel(with: event)
             return
@@ -708,6 +767,426 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         }
 
         return document.index(for: page) + 1
+    }
+
+    private func updateLinkPreview(with event: NSEvent) {
+        let viewPoint = convert(event.locationInWindow, from: nil)
+
+        guard let target = internalLinkPreviewTarget(at: viewPoint) else {
+            hideLinkPreview()
+            return
+        }
+
+        if target.key == activeLinkPreviewKey {
+            positionLinkPreview(near: viewPoint)
+            if isAnnotationDrawingTool || selectedAnnotationTool == .eraser || selectedAnnotationTool == .textBox {
+                NSCursor.arrow.set()
+            }
+            return
+        }
+
+        if target.key == pendingLinkPreview?.key {
+            pendingLinkPreview = target
+            return
+        }
+
+        hideLinkPreview()
+        pendingLinkPreview = target
+        let timer = Timer(timeInterval: linkPreviewDelay, repeats: false) { [weak self] _ in
+            self?.showPendingLinkPreview()
+        }
+        linkPreviewTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func internalLinkPreviewTarget(at viewPoint: CGPoint) -> InternalLinkPreviewTarget? {
+        guard bounds.contains(viewPoint),
+              let page = page(for: viewPoint, nearest: false),
+              let document = document else {
+            return nil
+        }
+
+        let pagePoint = convert(viewPoint, to: page)
+        let matchingAnnotations = page.annotations.reversed().filter {
+            $0.bounds.contains(pagePoint)
+        }
+
+        for annotation in matchingAnnotations {
+            if let target = internalLinkPreviewTarget(
+                for: annotation,
+                viewPoint: viewPoint,
+                document: document
+            ) {
+                return target
+            }
+        }
+
+        return nil
+    }
+
+    private func showPendingLinkPreview() {
+        guard let target = pendingLinkPreview else {
+            return
+        }
+
+        guard let image = makeLinkPreviewImage(
+            page: target.destinationPage,
+            point: target.destinationPoint
+        ) else {
+            hideLinkPreview()
+            return
+        }
+
+        showLinkPreview(
+            image: image,
+            target: target
+        )
+        if isAnnotationDrawingTool || selectedAnnotationTool == .eraser || selectedAnnotationTool == .textBox {
+            NSCursor.arrow.set()
+        }
+    }
+
+    private func internalLinkDestination(for annotation: PDFAnnotation) -> PDFDestination? {
+        if let action = annotation.action as? PDFActionGoTo {
+            return action.destination
+        }
+
+        if let destination = annotation.destination {
+            return destination
+        }
+
+        return nil
+    }
+
+    private func internalLinkPreviewTarget(
+        for annotation: PDFAnnotation,
+        viewPoint: CGPoint,
+        document: PDFDocument
+    ) -> InternalLinkPreviewTarget? {
+        if let destination = internalLinkDestination(for: annotation),
+           let destinationPage = destination.page,
+           document.index(for: destinationPage) != NSNotFound {
+            return internalLinkPreviewTarget(
+                destination: destination,
+                page: destinationPage,
+                point: destination.point,
+                viewPoint: viewPoint
+            )
+        }
+
+        if let remoteAction = annotation.action as? PDFActionRemoteGoTo,
+           remoteActionTargetsCurrentDocument(remoteAction, document: document),
+           let destinationPage = document.page(at: Int(remoteAction.pageIndex)) {
+            let destinationPoint = normalizedLinkDestinationPoint(
+                remoteAction.point,
+                on: destinationPage
+            )
+            let destination = PDFDestination(page: destinationPage, at: destinationPoint)
+            return internalLinkPreviewTarget(
+                destination: destination,
+                page: destinationPage,
+                point: destinationPoint,
+                viewPoint: viewPoint
+            )
+        }
+
+        if let url = internalURL(for: annotation),
+           urlTargetsCurrentDocument(url, document: document),
+           let pageIndex = pageIndex(fromInternalURL: url),
+           let destinationPage = document.page(at: pageIndex) {
+            let pageBounds = destinationPage.bounds(for: .cropBox)
+            let destinationPoint = CGPoint(
+                x: pageBounds.minX + 18,
+                y: pageBounds.maxY - 42
+            )
+            let destination = PDFDestination(page: destinationPage, at: destinationPoint)
+            return internalLinkPreviewTarget(
+                destination: destination,
+                page: destinationPage,
+                point: destinationPoint,
+                viewPoint: viewPoint
+            )
+        }
+
+        return nil
+    }
+
+    private func internalLinkPreviewTarget(
+        destination: PDFDestination,
+        page: PDFPage,
+        point: CGPoint,
+        viewPoint: CGPoint
+    ) -> InternalLinkPreviewTarget {
+        let destinationPoint = normalizedLinkDestinationPoint(point, on: page)
+        let key = linkPreviewKey(
+            for: page,
+            point: destinationPoint
+        )
+
+        return InternalLinkPreviewTarget(
+            key: key,
+            destination: destination,
+            destinationPage: page,
+            destinationPoint: destinationPoint,
+            viewPoint: viewPoint
+        )
+    }
+
+    private func remoteActionTargetsCurrentDocument(_ action: PDFActionRemoteGoTo, document: PDFDocument) -> Bool {
+        let actionURL = action.url
+
+        guard actionURL.isFileURL,
+              let documentURL = document.documentURL else {
+            return false
+        }
+
+        return fileURLWithoutNavigationFragment(actionURL) == fileURLWithoutNavigationFragment(documentURL)
+    }
+
+    private func internalURL(for annotation: PDFAnnotation) -> URL? {
+        if let action = annotation.action as? PDFActionURL,
+           let url = action.url {
+            return url
+        }
+
+        return annotation.url
+    }
+
+    private func urlTargetsCurrentDocument(_ url: URL, document: PDFDocument) -> Bool {
+        if url.isFileURL,
+           let documentURL = document.documentURL {
+            return fileURLWithoutNavigationFragment(url) == fileURLWithoutNavigationFragment(documentURL)
+        }
+
+        return url.scheme == nil && (url.host == nil || url.host?.isEmpty == true)
+    }
+
+    private func pageIndex(fromInternalURL url: URL) -> Int? {
+        let fragments = [
+            url.fragment,
+            URLComponents(url: url, resolvingAgainstBaseURL: false)?.query
+        ].compactMap { $0 }
+
+        for fragment in fragments {
+            let parts = fragment
+                .replacingOccurrences(of: "&", with: " ")
+                .replacingOccurrences(of: ";", with: " ")
+                .split(separator: " ")
+
+            for part in parts {
+                let item = String(part)
+                if item.lowercased().hasPrefix("page="),
+                   let pageNumber = Int(item.dropFirst(5)),
+                   pageNumber > 0 {
+                    return pageNumber - 1
+                }
+            }
+        }
+
+        return nil
+    }
+
+    private func fileURLWithoutNavigationFragment(_ url: URL) -> URL {
+        guard var components = URLComponents(url: url.standardizedFileURL, resolvingAgainstBaseURL: false) else {
+            return url.standardizedFileURL
+        }
+
+        components.query = nil
+        components.fragment = nil
+        return components.url ?? url.standardizedFileURL
+    }
+
+    private func linkPreviewKey(for page: PDFPage, point: CGPoint) -> String {
+        let pageIndex = document?.index(for: page) ?? -1
+        return "\(pageIndex)-\(Int(point.x.rounded()))-\(Int(point.y.rounded()))"
+    }
+
+    private func normalizedLinkDestinationPoint(_ point: CGPoint, on page: PDFPage) -> CGPoint {
+        let pageBounds = page.bounds(for: .cropBox)
+        var normalizedPoint = point
+
+        if !normalizedPoint.x.isFinite || normalizedPoint.x == kPDFDestinationUnspecifiedValue {
+            normalizedPoint.x = pageBounds.minX + 18
+        }
+        if !normalizedPoint.y.isFinite || normalizedPoint.y == kPDFDestinationUnspecifiedValue {
+            normalizedPoint.y = pageBounds.maxY - 42
+        }
+
+        normalizedPoint.x = min(max(normalizedPoint.x, pageBounds.minX), pageBounds.maxX)
+        normalizedPoint.y = min(max(normalizedPoint.y, pageBounds.minY), pageBounds.maxY)
+        return normalizedPoint
+    }
+
+    private func makeLinkPreviewImage(page: PDFPage, point: CGPoint) -> NSImage? {
+        let pageBounds = page.bounds(for: .cropBox)
+        let previewRegion = linkPreviewRegion(around: point, in: pageBounds)
+        let imageSize = NSSize(width: 648, height: 238)
+        let scale = min(
+            imageSize.width / max(previewRegion.width, 1),
+            imageSize.height / max(previewRegion.height, 1)
+        )
+        let pixelWidth = max(Int(imageSize.width.rounded()), 1)
+        let pixelHeight = max(Int(imageSize.height.rounded()), 1)
+
+        guard let context = CGContext(
+            data: nil,
+            width: pixelWidth,
+            height: pixelHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        context.setFillColor(NSColor.white.cgColor)
+        context.fill(CGRect(origin: .zero, size: imageSize))
+        context.saveGState()
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -previewRegion.minX, y: -previewRegion.minY)
+        page.draw(with: .cropBox, to: context)
+        context.restoreGState()
+
+        guard let cgImage = context.makeImage() else {
+            return nil
+        }
+
+        return NSImage(cgImage: cgImage, size: imageSize)
+    }
+
+    private func linkPreviewRegion(around point: CGPoint, in pageBounds: CGRect) -> CGRect {
+        let leftMargin: CGFloat = 6
+        let aboveMargin: CGFloat = 0
+        let width: CGFloat = 371
+        let height: CGFloat = 68
+        var region = CGRect(
+            x: point.x - leftMargin,
+            y: point.y - (height - aboveMargin) - 27,
+            width: width,
+            height: height
+        )
+
+        if region.minX < pageBounds.minX {
+            region.origin.x = pageBounds.minX
+        }
+        if region.maxX > pageBounds.maxX {
+            region.origin.x = pageBounds.maxX - region.width
+        }
+        if region.minY < pageBounds.minY {
+            region.origin.y = pageBounds.minY
+        }
+        if region.maxY > pageBounds.maxY {
+            region.origin.y = pageBounds.maxY - region.height
+        }
+
+        region.origin.x = max(pageBounds.minX, region.origin.x)
+        region.origin.y = max(pageBounds.minY, region.origin.y)
+        region.size.width = min(region.width, pageBounds.width)
+        region.size.height = min(region.height, pageBounds.height)
+        return region
+    }
+
+    private func showLinkPreview(image: NSImage, target: InternalLinkPreviewTarget) {
+        let previewView = linkPreviewView ?? PDFLinkPreviewView(frame: .zero)
+        if previewView.superview == nil {
+            addSubview(previewView)
+        }
+
+        previewView.image = image
+        linkPreviewView = previewView
+        activeLinkPreviewKey = target.key
+        activeLinkPreviewDestination = target.destination
+        pendingLinkPreview = nil
+        positionLinkPreview(near: target.viewPoint)
+    }
+
+    private func positionLinkPreview(near point: CGPoint) {
+        guard let previewView = linkPreviewView else {
+            return
+        }
+
+        let previewSize = previewView.fittingSize
+        let horizontalPadding: CGFloat = 12
+        let verticalGap: CGFloat = 14
+        var origin = CGPoint(
+            x: point.x - previewSize.width / 2,
+            y: point.y + verticalGap
+        )
+
+        if origin.x < bounds.minX + horizontalPadding {
+            origin.x = bounds.minX + horizontalPadding
+        }
+        if origin.x + previewSize.width > bounds.maxX - horizontalPadding {
+            origin.x = bounds.maxX - horizontalPadding - previewSize.width
+        }
+        if origin.y + previewSize.height > bounds.maxY - horizontalPadding {
+            origin.y = point.y - verticalGap - previewSize.height
+        }
+        if origin.y < bounds.minY + horizontalPadding {
+            origin.y = bounds.minY + horizontalPadding
+        }
+
+        previewView.frame = CGRect(origin: origin, size: previewSize)
+    }
+
+    private func hideLinkPreview() {
+        linkPreviewTimer?.invalidate()
+        linkPreviewTimer = nil
+        pendingLinkPreview = nil
+        activeLinkPreviewKey = nil
+        activeLinkPreviewDestination = nil
+        linkPreviewView?.removeFromSuperview()
+        linkPreviewView = nil
+    }
+
+    private func observeScrollViewForLinkPreviewDismissal() {
+        guard let clipView = internalScrollView?.contentView,
+              observedLinkPreviewClipView !== clipView else {
+            return
+        }
+
+        if let observedLinkPreviewClipView {
+            NotificationCenter.default.removeObserver(
+                self,
+                name: NSView.boundsDidChangeNotification,
+                object: observedLinkPreviewClipView
+            )
+        }
+
+        clipView.postsBoundsChangedNotifications = true
+        observedLinkPreviewClipView = clipView
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(linkPreviewViewportDidChange),
+            name: NSView.boundsDidChangeNotification,
+            object: clipView
+        )
+    }
+
+    @objc private func linkPreviewViewportDidChange() {
+        hideLinkPreview()
+    }
+
+    private func suppressPDFToolTips(in view: NSView) {
+        view.toolTip = nil
+        view.removeAllToolTips()
+
+        for subview in view.subviews {
+            suppressPDFToolTips(in: subview)
+        }
+    }
+
+    private func handleActiveLinkPreviewClick(with event: NSEvent) -> Bool {
+        guard let activeDestination = activeLinkPreviewDestination,
+              let target = internalLinkPreviewTarget(at: convert(event.locationInWindow, from: nil)),
+              target.key == activeLinkPreviewKey else {
+            return false
+        }
+
+        hideLinkPreview()
+        go(to: activeDestination)
+        return true
     }
 
     private func startPenDrawing(with event: NSEvent) {
@@ -930,7 +1409,6 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
     private func handleTextBoxMouseDown(with event: NSEvent) {
         if activeTextView != nil {
             finishTextInputIfNeeded()
-            return
         }
 
         guard let drawingLocation = drawingLocation(for: event) else {
@@ -1388,7 +1866,11 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
 
     private func editableTextBox(at point: CGPoint, on page: PDFPage) -> EditableTextBox? {
         guard let annotation = page.annotations.reversed().first(where: { annotation in
-            annotation.type == "FreeText" && annotation.bounds.insetBy(dx: -6, dy: -6).contains(point)
+            guard annotation.type == "FreeText" else {
+                return false
+            }
+
+            return textBoxInteractionRect(for: annotation).contains(point)
         }) else {
             return nil
         }
@@ -1405,6 +1887,36 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
             color: annotation.fontColor ?? .labelColor,
             fontSize: annotation.font.map { textBoxFontSize(fromPDFAnnotationFontSize: $0.pointSize) } ?? textBoxStyle.fontSize,
             handleAnnotations: []
+        )
+    }
+
+    private func textBoxInteractionRect(for annotation: PDFAnnotation) -> CGRect {
+        let text = annotation.contents ?? ""
+        guard !text.isEmpty else {
+            return annotation.bounds.insetBy(dx: -4, dy: -4)
+        }
+
+        let fontSize = annotation.font.map { textBoxFontSize(fromPDFAnnotationFontSize: $0.pointSize) } ?? textBoxStyle.fontSize
+        let pdfFontSize = pdfAnnotationFontSize(forTextBoxFontSize: fontSize)
+        let font = annotation.font ?? NSFont.systemFont(ofSize: pdfFontSize)
+        let lineHeight = textBoxLineHeight(for: font)
+        let horizontalInset = textBoxHorizontalInset(for: fontSize)
+        let verticalInset = textBoxVerticalInset(for: fontSize)
+        let topCompensation = textBoxPDFKitTopCompensation(for: fontSize)
+        let origin = textOrigin(fromAnnotationRect: annotation.bounds, fontSize: fontSize)
+        let lines = text.components(separatedBy: .newlines)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let maxLineWidth = lines
+            .map { ($0 as NSString).size(withAttributes: attributes).width }
+            .max() ?? 0
+        let contentWidth = max(maxLineWidth, fontSize)
+        let contentHeight = lineHeight * CGFloat(max(lines.count, 1))
+
+        return CGRect(
+            x: origin.x - horizontalInset - 4,
+            y: origin.y - contentHeight - verticalInset - topCompensation - 4,
+            width: contentWidth + horizontalInset * 2 + 8,
+            height: contentHeight + verticalInset * 2 + topCompensation + 8
         )
     }
 

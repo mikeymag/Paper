@@ -39,6 +39,11 @@ private struct PDFSearchPageGroup: Identifiable {
     let matches: [PDFSearchMatch]
 }
 
+private struct SearchResultRestoreCommand {
+    let targetID: String?
+    let id: Int
+}
+
 struct ContentView: View {
     private let readingPositionStore = ReadingPositionStore()
     private let annotationSettingsStore = AnnotationSettingsStore()
@@ -105,6 +110,7 @@ struct ContentView: View {
     @State private var searchDismissSignal: Int = 0
     @State private var searchNavigationCommand = SearchNavigationCommand(selection: nil, id: 0)
     @State private var searchResultScrollPositions: [String: String] = [:]
+    @State private var searchResultRestoreCommand = SearchResultRestoreCommand(targetID: nil, id: 0)
 
     init() {
         let annotationSettings = AnnotationSettingsStore().load()
@@ -306,6 +312,7 @@ struct ContentView: View {
                             groups: searchPageGroups,
                             keyword: trimmedSearchText,
                             scrollPositionID: searchResultScrollPositionBinding,
+                            restoreCommand: searchResultRestoreCommand,
                             jumpToMatch: jumpToSearchMatch
                         )
                             .frame(width: 230)
@@ -356,6 +363,12 @@ struct ContentView: View {
         .onChange(of: currentPageNumber) { _, newPageNumber in
             saveCurrentReadingPosition(newPageNumber)
             storeCurrentPDFTabState()
+        }
+        .onChange(of: searchText) { _, _ in
+            scheduleSearchResultScrollRestoration()
+        }
+        .onChange(of: searchScrollMemoryKey) { _, _ in
+            scheduleSearchResultScrollRestoration()
         }
         .onAppear {
             AppLifecycleCoordinator.shouldCancelTermination = {
@@ -793,6 +806,7 @@ struct ContentView: View {
         pageFavorites = tab.favorites
         selectedAnnotationTool = .browse
         suppressNextPenDrawingClick = false
+        scheduleSearchResultScrollRestoration()
     }
 
     private func storeCurrentPDFTabState() {
@@ -888,6 +902,22 @@ struct ContentView: View {
             selection: match.selection,
             id: searchNavigationCommand.id + 1
         )
+    }
+
+    private func scheduleSearchResultScrollRestoration() {
+        let targetID: String?
+        if let searchScrollMemoryKey {
+            targetID = searchResultScrollPositions[searchScrollMemoryKey]
+        } else {
+            targetID = nil
+        }
+
+        DispatchQueue.main.async {
+            searchResultRestoreCommand = SearchResultRestoreCommand(
+                targetID: targetID,
+                id: searchResultRestoreCommand.id + 1
+            )
+        }
     }
 
     private func markPDFAsModified() {
@@ -1038,22 +1068,6 @@ struct ContentView: View {
         }
     }
 
-    private func saveAllPDFTabChanges() {
-        for index in openPDFTabs.indices {
-            guard openPDFTabs[index].hasUnsavedChanges else {
-                continue
-            }
-
-            openPDFTabs[index].document.write(to: openPDFTabs[index].url)
-            pageFavoriteStore.save(
-                favorites: openPDFTabs[index].favorites,
-                for: openPDFTabs[index].id,
-                maxPageCount: openPDFTabs[index].totalPageCount
-            )
-            openPDFTabs[index].hasUnsavedChanges = false
-        }
-    }
-
     private func continuePendingClose() {
         let action = pendingCloseAction
         pendingCloseAction = nil
@@ -1169,8 +1183,6 @@ struct ContentView: View {
 
                 if let newValue {
                     searchResultScrollPositions[searchScrollMemoryKey] = newValue
-                } else {
-                    searchResultScrollPositions.removeValue(forKey: searchScrollMemoryKey)
                 }
             }
         )
@@ -1334,22 +1346,34 @@ private struct SearchResultsSidebarView: View {
     let groups: [PDFSearchPageGroup]
     let keyword: String
     @Binding var scrollPositionID: String?
+    let restoreCommand: SearchResultRestoreCommand
     let jumpToMatch: (PDFSearchMatch) -> Void
 
     var body: some View {
+        ScrollViewReader { proxy in
+            searchResultsScrollView
+                .scrollPosition(id: $scrollPositionID, anchor: .top)
+                .onAppear {
+                    restoreScrollPosition(with: proxy)
+                }
+                .onChange(of: restoreCommand.id) { _, _ in
+                    restoreScrollPosition(with: proxy)
+                }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.gray.opacity(0.08))
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.12))
+                .frame(width: 1)
+        }
+    }
+
+    private var searchResultsScrollView: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(groups) { group in
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.48))
-                        .frame(height: 2.4)
-                        .padding(.top, 10)
-
-                    Text("\(group.pageNumber)")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(.primary.opacity(0.86))
-                        .padding(.top, 9)
-                        .padding(.horizontal, 10)
+                    searchPageHeader(group.pageNumber)
 
                     ForEach(Array(group.matches.enumerated()), id: \.element.id) { index, match in
                         if index > 0 {
@@ -1359,33 +1383,60 @@ private struct SearchResultsSidebarView: View {
                                 .padding(.horizontal, 10)
                         }
 
-                        Button {
-                            jumpToMatch(match)
-                        } label: {
-                            Text(highlightedSnippet(match.snippet))
-                                .font(.system(size: 12))
-                                .foregroundColor(.primary.opacity(0.82))
-                                .lineLimit(5)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .id(match.id)
+                        searchResultButton(for: match)
                     }
                 }
             }
             .scrollTargetLayout()
         }
-        .scrollPosition(id: $scrollPositionID, anchor: .top)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.gray.opacity(0.08))
-        .overlay(alignment: .leading) {
+    }
+
+    private func searchPageHeader(_ pageNumber: Int) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             Rectangle()
-                .fill(Color.primary.opacity(0.12))
-                .frame(width: 1)
+                .fill(Color.primary.opacity(0.48))
+                .frame(height: 2.4)
+                .padding(.top, 10)
+
+            Text("\(pageNumber)")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.primary.opacity(0.86))
+                .padding(.top, 9)
+                .padding(.horizontal, 10)
+        }
+    }
+
+    private func searchResultButton(for match: PDFSearchMatch) -> some View {
+        Button {
+            jumpToMatch(match)
+        } label: {
+            Text(highlightedSnippet(match.snippet))
+                .font(.system(size: 12))
+                .foregroundColor(.primary.opacity(0.82))
+                .lineLimit(5)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .id(match.id)
+    }
+
+    private func restoreScrollPosition(with proxy: ScrollViewProxy) {
+        guard let targetID = restoreCommand.targetID,
+              groups.contains(where: { group in
+                  group.matches.contains(where: { $0.id == targetID })
+              }) else {
+            return
+        }
+
+        DispatchQueue.main.async {
+            proxy.scrollTo(targetID, anchor: .top)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                proxy.scrollTo(targetID, anchor: .top)
+            }
         }
     }
 

@@ -258,27 +258,27 @@ struct ReaderSidebarView: View {
         .overlay(alignment: .topLeading) {
             if let deleteMenuState,
                deleteMenuState.favoriteID == favorite.id {
-                Button {
-                    deleteFavorite(favorite)
-                    self.deleteMenuState = nil
-                } label: {
-                    Text("删除")
-                        .font(.system(size: 13))
-                        .foregroundColor(.primary.opacity(0.82))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(Color(nsColor: .windowBackgroundColor))
-                                .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
-                        )
-                }
-                .buttonStyle(.plain)
-                .offset(
-                    x: deleteMenuState.location.x,
-                    y: deleteMenuState.location.y + 5
-                )
-                .zIndex(10)
+                Text("删除")
+                    .font(.system(size: 13))
+                    .foregroundColor(.primary.opacity(0.82))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(Color(nsColor: .windowBackgroundColor))
+                            .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
+                    )
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(
+                        TapGesture().onEnded {
+                            deleteFavorite(id: favorite.id)
+                        }
+                    )
+                    .offset(
+                        x: deleteMenuState.location.x,
+                        y: deleteMenuState.location.y + 5
+                    )
+                    .zIndex(10)
             }
         }
     }
@@ -328,11 +328,11 @@ struct ReaderSidebarView: View {
         focusedFavoriteID = nil
     }
 
-    private func deleteFavorite(_ favorite: PDFPageFavorite) {
-        favorites.removeAll { $0.id == favorite.id }
+    private func deleteFavorite(id favoriteID: UUID) {
+        favorites.removeAll { $0.id == favoriteID }
         onFavoritesChanged()
         deleteMenuState = nil
-        if editingFavoriteID == favorite.id {
+        if editingFavoriteID == favoriteID {
             editingFavoriteID = nil
             editingFavoriteTitle = ""
             focusedFavoriteID = nil
