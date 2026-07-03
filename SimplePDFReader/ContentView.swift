@@ -1508,6 +1508,8 @@ private struct SidebarResizeHandleView: View {
     }
 }
 
+#if DEBUG
 #Preview {
     ContentView()
 }
+#endif

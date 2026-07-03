@@ -1,0 +1,5 @@
+.DS_Store
+Build/
+BuildBodhiUniversal/
+Dist/
+Dist_BodhiPDF_Universal/BodhiPDF.app/
