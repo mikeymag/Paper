@@ -1,12 +1,12 @@
 # BodhiPDF
 
-> [🇨🇳 中文](README.md) | [🇺🇸 English](README_EN.md)
+> [🇨🇳 中文](README.md#中文) | [🇺🇸 English](README.md#english)
 
 ## Introduction
 
-**BodhiPDF** is a lightweight PDF reader designed to provide a clean, clear, convenient, and efficient reading experience. It aims to keep the interface quiet and unobtrusive, so users can focus on the document itself rather than on complicated software operations.
+**BodhiPDF** is a lightweight PDF reader designed to provide a clean, clear, convenient, and efficient reading experience. It helps users focus on the document itself rather than on complicated software operations.
 
-**Bodhi** comes from Sanskrit and refers to awakening, wisdom, and depth. This meaning also guides the design of BodhiPDF: less is more, focused and efficient. The goal is to help users devote themselves to reading content rather than operating software.
+**Bodhi** comes from Sanskrit and means “awakening” or “enlightenment,” symbolizing wisdom, awareness, and depth.
 
 ## Core Features
 
@@ -53,3 +53,9 @@ We also thank every person who uses BodhiPDF. Suggestions, issue reports, and re
 The software name, logo design, interface design ideas, and feature combination of BodhiPDF were independently designed and implemented by the original author. Any resemblance in name, visual elements, interaction patterns, or feature behavior to other software is purely coincidental.
 
 This software is provided as is. Users are responsible for determining whether it is suitable for their own reading, annotation, and file-processing needs. The original author shall not be liable for any direct or indirect consequences arising from the use, inability to use, or misuse of this software. The final right of interpretation of the software and related materials belongs to the original author.
+
+## Copyright Notice
+
+Unless otherwise stated, the software name, logo, interface design, interaction patterns, feature concepts, design ideas, and related written materials of BodhiPDF are owned by the original author. Without the original author's explicit written permission, no individual or organization may copy, adapt, distribute, publish, display, imitate, incorporate into other software or product designs, or otherwise use these materials in any form, especially for commercial purposes.
+
+The original author reserves the right to pursue legal responsibility for any unauthorized use, plagiarism, imitation, commercial exploitation, or other infringement of the author's rights and interests.
