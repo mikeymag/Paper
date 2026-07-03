@@ -1,6 +1,6 @@
 //
 //  AnnotationOptionsBarView.swift
-//  SimplePDFReader
+//  BodhiPDF
 //
 
 import SwiftUI

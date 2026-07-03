@@ -1,6 +1,6 @@
 //
 //  PageMemoryControlView.swift
-//  SimplePDFReader
+//  BodhiPDF
 //
 
 import SwiftUI

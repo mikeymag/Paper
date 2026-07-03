@@ -1,6 +1,6 @@
 //
 //  ReadingPositionStore.swift
-//  SimplePDFReader
+//  BodhiPDF
 //
 
 import Foundation

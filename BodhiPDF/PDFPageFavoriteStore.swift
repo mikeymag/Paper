@@ -1,6 +1,6 @@
 //
 //  PDFPageFavoriteStore.swift
-//  SimplePDFReader
+//  BodhiPDF
 //
 
 import Foundation

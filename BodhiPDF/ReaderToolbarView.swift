@@ -1,6 +1,6 @@
 //
 //  ReaderToolbarView.swift
-//  SimplePDFReader
+//  BodhiPDF
 //
 
 import SwiftUI

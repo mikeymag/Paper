@@ -1,6 +1,6 @@
 //
 //  AppLifecycleCoordinator.swift
-//  SimplePDFReader
+//  BodhiPDF
 //
 
 import AppKit

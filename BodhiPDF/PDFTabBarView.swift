@@ -1,6 +1,6 @@
 //
 //  PDFTabBarView.swift
-//  SimplePDFReader
+//  BodhiPDF
 //
 
 import SwiftUI

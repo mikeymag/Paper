@@ -1,6 +1,6 @@
 //
 //  AnnotationTool.swift
-//  SimplePDFReader
+//  BodhiPDF
 //
 
 import AppKit

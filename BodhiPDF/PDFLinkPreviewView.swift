@@ -1,6 +1,6 @@
 //
 //  PDFLinkPreviewView.swift
-//  SimplePDFReader
+//  BodhiPDF
 //
 
 import AppKit

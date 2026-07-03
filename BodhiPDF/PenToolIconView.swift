@@ -1,6 +1,6 @@
 //
 //  PenToolIconView.swift
-//  SimplePDFReader
+//  BodhiPDF
 //
 
 import SwiftUI

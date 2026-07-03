@@ -1,6 +1,6 @@
 //
 //  PageFloatingControlsView.swift
-//  SimplePDFReader
+//  BodhiPDF
 //
 
 import SwiftUI
