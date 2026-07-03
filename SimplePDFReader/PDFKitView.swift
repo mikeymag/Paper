@@ -1901,8 +1901,6 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
         let font = annotation.font ?? NSFont.systemFont(ofSize: pdfFontSize)
         let lineHeight = textBoxLineHeight(for: font)
         let horizontalInset = textBoxHorizontalInset(for: fontSize)
-        let verticalInset = textBoxVerticalInset(for: fontSize)
-        let topCompensation = textBoxPDFKitTopCompensation(for: fontSize)
         let origin = textOrigin(fromAnnotationRect: annotation.bounds, fontSize: fontSize)
         let lines = text.components(separatedBy: .newlines)
         let attributes: [NSAttributedString.Key: Any] = [.font: font]
@@ -1911,12 +1909,15 @@ final class TrackingPDFView: PDFView, NSTextViewDelegate {
             .max() ?? 0
         let contentWidth = max(maxLineWidth, fontSize)
         let contentHeight = lineHeight * CGFloat(max(lines.count, 1))
+        let horizontalHitPadding: CGFloat = 4
+        let topHitPadding = max(3, fontSize * 0.15)
+        let bottomHitPadding: CGFloat = 1
 
         return CGRect(
-            x: origin.x - horizontalInset - 4,
-            y: origin.y - contentHeight - verticalInset - topCompensation - 4,
-            width: contentWidth + horizontalInset * 2 + 8,
-            height: contentHeight + verticalInset * 2 + topCompensation + 8
+            x: origin.x - horizontalInset - horizontalHitPadding,
+            y: origin.y - contentHeight - bottomHitPadding,
+            width: contentWidth + horizontalInset * 2 + horizontalHitPadding * 2,
+            height: contentHeight + topHitPadding + bottomHitPadding
         )
     }
 

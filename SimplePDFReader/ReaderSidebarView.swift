@@ -177,6 +177,7 @@ struct ReaderSidebarView: View {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(favorites) { favorite in
                                 favoriteRow(for: favorite)
+                                    .zIndex(deleteMenuState?.favoriteID == favorite.id ? 100 : 0)
                                     .onDrag {
                                         draggingFavoriteID = favorite.id
                                         return NSItemProvider(object: favorite.id.uuidString as NSString)
@@ -268,6 +269,8 @@ struct ReaderSidebarView: View {
                             .fill(Color(nsColor: .windowBackgroundColor))
                             .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
                     )
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
                     .contentShape(Rectangle())
                     .highPriorityGesture(
                         TapGesture().onEnded {
@@ -275,8 +278,8 @@ struct ReaderSidebarView: View {
                         }
                     )
                     .offset(
-                        x: deleteMenuState.location.x,
-                        y: deleteMenuState.location.y + 5
+                        x: deleteMenuState.location.x - 12,
+                        y: deleteMenuState.location.y - 4
                     )
                     .zIndex(10)
             }
