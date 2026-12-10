@@ -1,5 +1,11 @@
 .DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+.env
+.env.*
 Build/
 BuildBodhiUniversal/
+BuildTextAnnotations/
 Dist/
 Dist_BodhiPDF_Universal/BodhiPDF.app/

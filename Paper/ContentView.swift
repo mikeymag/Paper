@@ -1,0 +1,1683 @@
+//
+//  ContentView.swift
+//  Paper
+//
+
+import SwiftUI
+import PDFKit
+import UniformTypeIdentifiers
+import AppKit
+
+private enum PendingPDFCloseAction: Equatable {
+    case closePDFTab(String)
+    case replaceOldestTabForNewPDF
+    case quitApp
+}
+
+private struct OpenPDFTab: Identifiable {
+    var id: String
+    var url: URL
+    var document: PDFDocument
+    var access: PDFFileAccess? = nil
+    var realtime: RtexPreviewSession? = nil
+    var livePreview: PDFLivePreview? = nil
+    var sessionBookmark: Data? = nil
+    var currentPageNumber: Int
+    var totalPageCount: Int
+    var pageHistory: [Int]
+    var hasUnsavedChanges: Bool
+    var favorites: [PDFPageFavorite]
+}
+
+private struct PDFSearchMatch: Identifiable {
+    let id: String
+    let pageNumber: Int
+    let snippet: String
+    let selection: PDFSelection
+}
+
+private struct PDFSearchPageGroup: Identifiable {
+    var id: Int { pageNumber }
+    let pageNumber: Int
+    let matches: [PDFSearchMatch]
+}
+
+private struct PDFSearchQuery: Equatable {
+    let document: PDFDocument?
+    let text: String
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.document === rhs.document && lhs.text == rhs.text
+    }
+}
+
+private struct SearchResultRestoreCommand {
+    let targetID: String?
+    let id: Int
+}
+
+struct ContentView: View {
+    private let readingPositionStore = ReadingPositionStore()
+    private let annotationSettingsStore = AnnotationSettingsStore()
+    private let pageFavoriteStore = PDFPageFavoriteStore()
+    private let maximumOpenPDFTabCount = 16
+    @StateObject private var regionLibrary = RegionFavoriteLibrary.shared
+    @State private var selectedFavoriteKind: ReaderFavoriteKind = .pages
+
+    @State private var pdfDocument: PDFDocument?
+    @State private var currentPDFURL: URL?
+    @State private var currentPDFIdentifier: String?
+    @State private var openPDFTabs: [OpenPDFTab] = []
+    @State private var selectedPDFTabID: String?
+    @State private var completedSearch: PDFSearchQuery?
+    @State private var searchResults: [PDFSearchMatch] = []
+    @State private var zoomCommand = ZoomCommand(action: .none, id: 0)
+    @State private var pageCommand = PageCommand(
+        action: .none,
+        pageNumber: 0,
+        recordsHistory: true,
+        id: 0
+    )
+
+    @State private var currentPageNumber: Int = 0
+    @State private var totalPageCount: Int = 0
+
+    @State private var pageHistory: [Int] = []
+    @State private var selectedAnnotationTool: AnnotationTool = .browse
+    @State private var penStyle: AnnotationStyle = .defaultPen
+    @State private var penColorSlots: [NSColor] = AnnotationStyle.defaultPenColorSlots
+    @State private var penLineWidths: [CGFloat] = AnnotationStyle.defaultPenLineWidths
+    @State private var highlighterStyle: AnnotationStyle = .defaultHighlighter
+    @State private var highlighterColorSlots: [NSColor] = AnnotationStyle.defaultHighlighterColorSlots
+    @State private var highlighterLineWidths: [CGFloat] = AnnotationStyle.defaultHighlighterLineWidths
+    @State private var selectedHighlighterColorIndex: Int = 0
+    @State private var selectedHighlighterLineWidthIndex: Int = 0
+    @State private var selectedHighlighterMode: PenMode = .freehand
+    @State private var highlighterOpacity: CGFloat = 0.35
+    @State private var textBoxStyle: TextBoxStyle = .defaultStyle
+    @State private var textBoxColorSlots: [NSColor] = TextBoxStyle.defaultColorSlots
+    @State private var selectedTextBoxColorIndex: Int = 0
+    @State private var textBoxFontSize: CGFloat = TextBoxStyle.defaultStyle.fontSize
+    @State private var selectedPenColorIndex: Int = 0
+    @State private var selectedPenLineWidthIndex: Int = 0
+    @State private var selectedPenMode: PenMode = .freehand
+    @State private var selectedGeometricShape: GeometricShape = .rectangle
+    @State private var eraserStyle: EraserStyle = .defaultStyle
+    @State private var eraserDiameters: [CGFloat] = EraserStyle.defaultDiameters
+    @State private var selectedEraserDiameterIndex: Int = 0
+    @State private var suppressNextPenDrawingClick: Bool = false
+    @State private var hasUnsavedPDFChanges: Bool = false
+    @State private var isShowingSaveConfirmation: Bool = false
+    @State private var fileError: FileError?
+    private struct FileError: Identifiable {
+        var id: String { title + message }
+        let title: String
+        let message: String
+    }
+    @State private var pendingCloseAction: PendingPDFCloseAction?
+    @State private var isSidebarVisible: Bool = false
+    @State private var isShowingRenamePDFDialog: Bool = false
+    @State private var renamingPDFTabID: String?
+    @State private var pendingPDFName: String = ""
+    @State private var pendingTabLimitNewTab: OpenPDFTab?
+    @State private var pendingTabLimitOldestTabID: String?
+    @State private var pendingQuitTabIDs: [String] = []
+    @State private var sidebarWidth: CGFloat = 220
+    @State private var sidebarDragStartWidth: CGFloat?
+    @State private var selectedSidebarMode: ReaderSidebarMode = .bookmarks
+    @State private var pageFavorites: [PDFPageFavorite] = []
+    @State private var sidebarEditingDismissSignal: Int = 0
+    @State private var searchText: String = ""
+    @State private var searchDismissSignal: Int = 0
+    @State private var searchNavigationCommand = SearchNavigationCommand(selection: nil, id: 0)
+    @State private var searchResultScrollPositions: [String: String] = [:]
+    @State private var searchResultRestoreCommand = SearchResultRestoreCommand(targetID: nil, id: 0)
+    @State private var readerBackground = ReaderBackgroundSettings.load()
+    @State private var presentation = PDFPresentationController()
+    @State private var displaySession = PDFDisplaySession()
+    @State private var realtimeBridge = RtexBridge()
+    @State private var restoredSession = false
+    @State private var isSavingPDF = false
+    @State private var sessionBeforeQuit: ReaderSession?
+
+    init() {
+        let annotationSettings = AnnotationSettingsStore().load()
+        _penStyle = State(initialValue: annotationSettings.penStyle)
+        _penColorSlots = State(initialValue: annotationSettings.penColorSlots)
+        _penLineWidths = State(initialValue: annotationSettings.penLineWidths)
+        _highlighterStyle = State(initialValue: annotationSettings.highlighterStyle)
+        _highlighterColorSlots = State(initialValue: annotationSettings.highlighterColorSlots)
+        _highlighterLineWidths = State(initialValue: annotationSettings.highlighterLineWidths)
+        _selectedHighlighterColorIndex = State(initialValue: annotationSettings.clampedSelectedHighlighterColorIndex)
+        _selectedHighlighterLineWidthIndex = State(initialValue: annotationSettings.clampedSelectedHighlighterLineWidthIndex)
+        _selectedHighlighterMode = State(initialValue: annotationSettings.highlighterMode)
+        _highlighterOpacity = State(initialValue: annotationSettings.clampedHighlighterOpacity)
+        _textBoxStyle = State(initialValue: annotationSettings.textBoxStyle)
+        _textBoxColorSlots = State(initialValue: annotationSettings.textBoxColorSlots)
+        _selectedTextBoxColorIndex = State(initialValue: annotationSettings.clampedSelectedTextBoxColorIndex)
+        _textBoxFontSize = State(initialValue: annotationSettings.clampedTextBoxFontSize)
+        _selectedPenColorIndex = State(initialValue: annotationSettings.clampedSelectedPenColorIndex)
+        _selectedPenLineWidthIndex = State(initialValue: annotationSettings.clampedSelectedPenLineWidthIndex)
+        _selectedPenMode = State(initialValue: annotationSettings.penMode)
+        _selectedGeometricShape = State(initialValue: annotationSettings.selectedGeometricShape)
+        _eraserStyle = State(initialValue: annotationSettings.eraserStyle)
+        _eraserDiameters = State(initialValue: annotationSettings.eraserDiameters)
+        _selectedEraserDiameterIndex = State(initialValue: annotationSettings.clampedSelectedEraserDiameterIndex)
+    }
+
+    private var readerLayout: some View {
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+            PDFTabBarView(
+                tabs: visiblePDFTabs,
+                selectedTabID: selectedPDFTabID,
+                openPDF: {
+                    dismissSearchFocus()
+                    requestOpenPDF()
+                },
+                saveCurrentPDF: saveCurrentPDFFromToolbarMenu,
+                saveCurrentPDFAs: saveCurrentPDFAsFromToolbarMenu,
+                quitApp: requestQuitApplication,
+                openOCRSettings: {
+                    dismissSearchFocus()
+                    sidebarEditingDismissSignal += 1
+                    finishCurrentTextAnnotationEditing()
+                    OCRSettingsWindowController.shared.showSettings(relativeTo: NSApp.keyWindow)
+                },
+                openTranslationSettings: {
+                    dismissSearchFocus()
+                    sidebarEditingDismissSignal += 1
+                    finishCurrentTextAnnotationEditing()
+                    TranslationSettingsWindow.shared.present(relativeTo: NSApp.keyWindow ?? NSApp.mainWindow)
+                },
+                startPresentation: startPresentation,
+                readerBackground: $readerBackground,
+                selectTab: { tab in
+                    switchToPDFTab(tab.id)
+                },
+                closeTab: { tab in
+                    requestClosePDFTab(tab.id)
+                },
+                renameTab: { tab in
+                    requestRenamePDFTab(tab.id)
+                },
+                revealTabInFinder: { tab in
+                    revealPDFTabInFinder(tab.id)
+                }
+            )
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    dismissSearchFocus()
+                }
+            )
+
+            ReaderToolbarView(
+                selectedAnnotationTool: $selectedAnnotationTool,
+                searchText: $searchText,
+                dismissSignal: searchDismissSignal,
+                dismissSearch: dismissSearchFocus,
+                showsSearchField: pdfDocument != nil,
+                isSidebarVisible: isSidebarVisible,
+                toggleSidebar: {
+                    isSidebarVisible.toggle()
+                    DispatchQueue.main.async { sendZoomCommand(.fitWidth) }
+                },
+                zoomOut: { sendZoomCommand(.zoomOut) },
+                zoomIn: { sendZoomCommand(.zoomIn) },
+                fitWidth: { sendZoomCommand(.fitWidth) }
+            )
+
+            ZStack(alignment: .top) {
+                HStack(spacing: 0) {
+                    if isSidebarVisible {
+                        ReaderSidebarView(
+                            selectedMode: $selectedSidebarMode,
+                            selectedFavoriteKind: $selectedFavoriteKind,
+                            regionLibrary: regionLibrary,
+                            documentURL: currentPDFURL,
+                            bookmarks: sidebarBookmarks,
+                            favorites: $pageFavorites,
+                            currentPageNumber: currentPageNumber,
+                            totalPageCount: totalPageCount,
+                            dismissEditingSignal: sidebarEditingDismissSignal,
+                            onFavoritesChanged: markFavoritesAsModified,
+                            jumpToPage: { pageNumber in
+                                sendPageCommand(.goToPage, pageNumber: pageNumber)
+                            }
+                        )
+                            .frame(width: clampedSidebarWidth(for: geometry.size.width))
+                            .simultaneousGesture(
+                                TapGesture().onEnded {
+                                    dismissSearchFocus()
+                                }
+                            )
+
+                        SidebarResizeHandleView(
+                            onDragStarted: {
+                                sidebarDragStartWidth = clampedSidebarWidth(for: geometry.size.width)
+                            },
+                            onDragEnded: { translation in
+                                let startWidth = sidebarDragStartWidth ?? clampedSidebarWidth(for: geometry.size.width)
+                                let finalWidth = clampedSidebarWidth(
+                                    startWidth + translation,
+                                    totalWidth: geometry.size.width
+                                )
+                                sidebarWidth = finalWidth
+                                sidebarDragStartWidth = nil
+                                DispatchQueue.main.async {
+                                    sendZoomCommand(.fitWidth)
+                                }
+                            }
+                        )
+                    }
+
+                    VStack(spacing: 0) {
+                        if let document = pdfDocument {
+                            ZStack(alignment: .bottomTrailing) {
+                                PDFKitView(
+                                    document: document,
+                                    zoomCommand: $zoomCommand,
+                                    pageCommand: $pageCommand,
+                                    searchNavigationCommand: $searchNavigationCommand,
+                                    currentPageNumber: $currentPageNumber,
+                                    totalPageCount: $totalPageCount,
+                                    suppressNextPenDrawingClick: $suppressNextPenDrawingClick,
+                                    selectedAnnotationTool: selectedAnnotationTool,
+                                    penStyle: penStyle,
+                                    highlighterStyle: highlighterStyle,
+                                    penMode: selectedPenMode,
+                                    highlighterMode: selectedHighlighterMode,
+                                    selectedGeometricShape: selectedGeometricShape,
+                                    eraserStyle: eraserStyle,
+                                    textBoxStyle: textBoxStyle,
+                                    onTextStyleChanged: synchronizeTextAnnotationStyle,
+                                    searchSelections: searchMatches.map(\.selection),
+                                    onPDFBrowseInteraction: {
+                                        sidebarEditingDismissSignal += 1
+                                        dismissSearchFocus()
+                                    },
+                                    onDocumentModified: { markPDFAsModified(document: document) },
+                                    onPageChanged: { previousPageNumber, currentPageNumber in
+                                        rememberPageChange(from: previousPageNumber, to: currentPageNumber)
+                                    },
+                                    onRegionFavoriteCaptured: { snapshot, selection, completion in
+                                        guard let tab = openPDFTabs.first(where: { $0.document === document }) else { return }
+                                        let index = document.index(for: selection.page)
+                                        guard index != NSNotFound else { return }
+                                        regionLibrary.add(snapshot, url: tab.url, pageNumber: index + 1, completion: completion)
+                                    },
+                                    onOCRSettingsRequested: {
+                                        finishCurrentTextAnnotationEditing()
+                                        OCRSettingsWindowController.shared.showSettings(relativeTo: NSApp.keyWindow)
+                                    },
+                                    readerPaperColor: readerBackground.color,
+                                    readerPaperInverted: readerBackground.presets[readerBackground.selected].inverted == true,
+                                    sourceURL: currentPDFURL,
+                                    documentKey: currentPDFIdentifier,
+                                    displaySession: displaySession,
+                                    realtime: openPDFTabs.first(where: { $0.id == selectedPDFTabID })?.realtime
+                                )
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .overlay(alignment: .bottomTrailing) {
+                                    PageFloatingControlsView(
+                                        currentPageNumber: currentPageNumber,
+                                        totalPageCount: totalPageCount,
+                                        jumpToPage: { pageNumber in
+                                            sendPageCommand(.goToPage, pageNumber: pageNumber)
+                                        }
+                                    )
+                                }
+                                .overlay(alignment: .bottomLeading) {
+                                    PageMemoryControlView(
+                                        rememberedPageNumber: pageHistory.last,
+                                        jumpToRememberedPage: jumpToRememberedPage
+                                    )
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            Color.clear
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                sidebarEditingDismissSignal += 1
+                                dismissSearchFocus()
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if isSearchResultsVisible {
+                        SearchResultsSidebarView(
+                            groups: searchPageGroups,
+                            keyword: trimmedSearchText,
+                            scrollPositionID: searchResultScrollPositionBinding,
+                            restoreCommand: searchResultRestoreCommand,
+                            jumpToMatch: jumpToSearchMatch
+                        )
+                            .frame(width: 230)
+                            .id(searchScrollMemoryKey ?? "search-results")
+                            .simultaneousGesture(
+                                TapGesture().onEnded {
+                                    dismissSearchFocus()
+                                }
+                            )
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                AnnotationOptionsBarView(
+                    selectedAnnotationTool: selectedAnnotationTool,
+                    penStyle: $penStyle,
+                    penColorSlots: $penColorSlots,
+                    penLineWidths: $penLineWidths,
+                    highlighterStyle: $highlighterStyle,
+                    highlighterColorSlots: $highlighterColorSlots,
+                    highlighterLineWidths: $highlighterLineWidths,
+                    selectedHighlighterColorIndex: $selectedHighlighterColorIndex,
+                    selectedHighlighterLineWidthIndex: $selectedHighlighterLineWidthIndex,
+                    selectedHighlighterMode: $selectedHighlighterMode,
+                    highlighterOpacity: $highlighterOpacity,
+                    textBoxStyle: $textBoxStyle,
+                    textBoxColorSlots: $textBoxColorSlots,
+                    selectedTextBoxColorIndex: $selectedTextBoxColorIndex,
+                    textBoxFontSize: $textBoxFontSize,
+                    applyTextFormatting: { action in
+                        guard let document = pdfDocument else { return }
+                        NotificationCenter.default.post(name: .paperFormatTextAnnotation,
+                                                        object: document, userInfo: ["action": action])
+                    },
+                    selectedPenColorIndex: $selectedPenColorIndex,
+                    selectedPenLineWidthIndex: $selectedPenLineWidthIndex,
+                    selectedPenMode: $selectedPenMode,
+                    selectedGeometricShape: $selectedGeometricShape,
+                    eraserStyle: $eraserStyle,
+                    eraserDiameters: $eraserDiameters,
+                    selectedEraserDiameterIndex: $selectedEraserDiameterIndex,
+                    onSettingsChanged: saveAnnotationSettings,
+                    suppressNextPDFClick: {
+                        suppressNextPenDrawingClick = true
+                    }
+                )
+                .offset(x: ReaderToolbarLayout.toolCenter(for: geometry.size.width) - geometry.size.width / 2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 800, minHeight: 600)
+    }
+
+    var body: some View {
+        readerLayout
+        .onChange(of: currentPageNumber) { _, newPageNumber in
+            saveCurrentReadingPosition(newPageNumber)
+            storeCurrentPDFTabState()
+        }
+        .onChange(of: sessionRecord) { _, record in
+            if restoredSession && sessionBeforeQuit == nil {
+                record.save()
+            }
+        }
+        .task(id: searchQuery) { @MainActor in
+            let query = searchQuery
+            guard let document = query.document, !query.text.isEmpty else {
+                completedSearch = nil
+                searchResults = []
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(130))
+            guard !Task.isCancelled, searchQuery == query else { return }
+            searchResults = findSearchMatches(in: document, keyword: query.text)
+            completedSearch = query
+            scheduleSearchResultScrollRestoration()
+        }
+        .onAppear {
+            restoreReaderSession()
+            AppLifecycleCoordinator.shouldCancelTermination = {
+                handleAppTerminationRequest()
+            }
+            AppLifecycleCoordinator.onOpenFiles = openExternalFiles
+            realtimeBridge.start(receive: receiveRealtimeFrame, disconnect: disconnectRealtime)
+        }
+        .onDisappear {
+            AppLifecycleCoordinator.shouldCancelTermination = nil
+            AppLifecycleCoordinator.onOpenFiles = nil
+            realtimeBridge.stop()
+            openPDFTabs.forEach { $0.livePreview?.stop() }
+            presentation.close()
+        }
+        .onChange(of: readerBackground) { _, settings in settings.save() }
+        .alert("是否保存修改", isPresented: $isShowingSaveConfirmation) {
+            Button("是") {
+                saveAndContinuePendingClose()
+            }
+
+            Button("否", role: .destructive) {
+                discardAndContinuePendingClose()
+            }
+
+            Button("取消", role: .cancel) {
+                cancelPendingClose()
+            }
+        } message: {
+            Text("要关闭的 PDF 有未保存的修改。")
+        }
+        .alert(item: $fileError) { error in
+            Alert(title: Text(error.title), message: Text(error.message), dismissButton: .default(Text("好")))
+        }
+        .alert("重命名", isPresented: $isShowingRenamePDFDialog) {
+            TextField("PDF 名称", text: $pendingPDFName)
+
+            Button("确定") {
+                confirmRenamePDFTab()
+            }
+
+            Button("取消", role: .cancel) {
+                cancelRenamePDFTab()
+            }
+        } message: {
+            Text("输入新的 PDF 文件名称。")
+        }
+    }
+
+    private func clampedSidebarWidth(for totalWidth: CGFloat) -> CGFloat {
+        clampedSidebarWidth(sidebarWidth, totalWidth: totalWidth)
+    }
+
+    private func clampedSidebarWidth(_ width: CGFloat, totalWidth: CGFloat) -> CGFloat {
+        let minimumWidth: CGFloat = 170
+        let maximumWidth = max(minimumWidth, totalWidth * 0.25)
+        return min(max(width, minimumWidth), maximumWidth)
+    }
+
+    private func requestOpenPDF() {
+        finishCurrentTextAnnotationEditing()
+        presentOpenPDFPanel()
+    }
+
+    private func saveCurrentPDFFromToolbarMenu() {
+        guard !isSavingPDF, let document = pdfDocument, let id = selectedPDFTabID else { return }
+        finishCurrentTextAnnotationEditing()
+        storeCurrentPDFTabState()
+        afterRendering(document) { _ = savePDFTabChanges(id) }
+    }
+
+    private func saveCurrentPDFAsFromToolbarMenu() {
+        guard !isSavingPDF else { return }
+        finishCurrentTextAnnotationEditing()
+        storeCurrentPDFTabState()
+
+        guard let selectedPDFTabID,
+              let tab = openPDFTabs.first(where: { $0.id == selectedPDFTabID }) else {
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = defaultSaveAsFilename(for: tab.url)
+        panel.directoryURL = tab.url.deletingLastPathComponent()
+
+        guard panel.runModal() == .OK,
+              let targetURL = panel.url else {
+            return
+        }
+
+        let access = PDFFileAccess([targetURL])
+        afterRendering(tab.document) {
+            if targetURL.resolvingSymlinksInPath() == tab.url.resolvingSymlinksInPath() {
+                _ = savePDFTabChanges(tab.id)
+                return
+            }
+            do {
+                try withExtendedLifetime(access) { try PDFDocumentStore.write(tab.document, to: targetURL) }
+            } catch {
+                showSaveError(error, for: targetURL)
+                return
+            }
+            let targetIdentifier = readingPositionStore.identifier(for: targetURL)
+            pageFavoriteStore.save(favorites: tab.favorites, for: targetIdentifier, maxPageCount: tab.totalPageCount)
+        }
+    }
+
+    private func defaultSaveAsFilename(for url: URL) -> String {
+        let folderURL = url.deletingLastPathComponent()
+        let baseName = url.deletingPathExtension().lastPathComponent
+        let fileExtension = url.pathExtension.isEmpty ? "pdf" : url.pathExtension
+        var copyIndex = 1
+
+        while true {
+            let candidate = "\(baseName) (\(copyIndex)).\(fileExtension)"
+            let candidateURL = folderURL.appendingPathComponent(candidate)
+
+            if !FileManager.default.fileExists(atPath: candidateURL.path) {
+                return candidate
+            }
+
+            copyIndex += 1
+        }
+    }
+
+    private func requestQuitApplication() {
+        NSApp.terminate(nil)
+    }
+
+    private func beginQuitConfirmation(for tabIDs: [String]) {
+        pendingQuitTabIDs = tabIDs
+        promptNextPendingQuitTab()
+    }
+
+    private func promptNextPendingQuitTab() {
+        guard let nextTabID = pendingQuitTabIDs.first else {
+            pendingCloseAction = nil
+            NSApp.terminate(nil)
+            return
+        }
+
+        guard let tab = openPDFTabs.first(where: { $0.id == nextTabID }) else {
+            pendingQuitTabIDs.removeFirst()
+            promptNextPendingQuitTab()
+            return
+        }
+
+        if selectedPDFTabID != nextTabID {
+            loadPDFTab(tab)
+            sendZoomCommand(.fitWidth)
+            restoreReadingPosition(tab.currentPageNumber)
+        }
+
+        pendingCloseAction = .quitApp
+        DispatchQueue.main.async {
+            isShowingSaveConfirmation = true
+        }
+    }
+
+    private func continuePendingQuitAfterCurrentChoice() {
+        if !pendingQuitTabIDs.isEmpty {
+            pendingQuitTabIDs.removeFirst()
+        }
+
+        pendingCloseAction = nil
+        isShowingSaveConfirmation = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            promptNextPendingQuitTab()
+        }
+    }
+
+    private func presentOpenPDFPanel() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+
+        if panel.runModal() == .OK, let url = panel.url {
+            openPDF(at: url, access: PDFFileAccess([url]))
+        }
+    }
+
+    private func startPresentation() {
+        guard let document = pdfDocument else { return }
+        dismissSearchFocus()
+        finishCurrentTextAnnotationEditing()
+        presentation.show(document, pageNumber: currentPageNumber, from: NSApp.keyWindow ?? NSApp.mainWindow)
+    }
+
+    private func openExternalFiles(_ urls: [URL]) {
+        let access = PDFFileAccess(urls)
+        for url in urls where url.pathExtension.lowercased() == "pdf" {
+            openPDF(at: url, access: access)
+        }
+    }
+
+    private var sessionRecord: ReaderSession {
+        ReaderSession(tabs: openPDFTabs.filter { $0.realtime == nil }.map {
+            ReaderSession.Tab(path: $0.url.path, page: $0.currentPageNumber, bookmark: $0.sessionBookmark)
+        }, selectedPath: openPDFTabs.first(where: { $0.id == selectedPDFTabID })?.url.path)
+    }
+
+    private func restoreReaderSession() {
+        guard !restoredSession else { return }
+        restoredSession = true
+        guard let record = ReaderSession.load() else { return }
+        var previousSelection: String?
+        for item in record.tabs.prefix(maximumOpenPDFTabCount) {
+            let url = item.resolve()
+            let access = PDFFileAccess([url])
+            guard FileManager.default.isReadableFile(atPath: url.path),
+                  let tab = makePDFTab(at: url, access: access, savedPage: item.page, bookmark: item.bookmark) else { continue }
+            if !openPDFTabs.contains(where: { $0.id == tab.id }) { openPDFTabs.append(tab) }
+            if item.path == record.selectedPath { previousSelection = tab.id }
+        }
+        if let tab = openPDFTabs.first(where: { $0.id == previousSelection }) ?? openPDFTabs.first {
+            loadPDFTab(tab)
+            sendZoomCommand(.fitWidth)
+            sendPageCommand(.goToPage, pageNumber: tab.currentPageNumber, recordsHistory: false)
+        }
+    }
+
+    private func openPDF(at url: URL, access: PDFFileAccess) {
+        let id = readingPositionStore.identifier(for: url)
+        if let index = openPDFTabs.firstIndex(where: {
+            $0.id == id || $0.url.standardizedFileURL.resolvingSymlinksInPath() == url.standardizedFileURL.resolvingSymlinksInPath()
+        }) {
+            openPDFTabs[index].access = access
+            let tabURL = openPDFTabs[index].url
+            if let bookmark = ReaderSession.Tab.bookmark(for: tabURL) {
+                openPDFTabs[index].sessionBookmark = bookmark
+            }
+            switchToPDFTab(openPDFTabs[index].id)
+            return
+        }
+        guard let tab = makePDFTab(at: url, access: access) else {
+            if let view = displaySession.view {
+                view.showSyncNotice("无法打开 PDF，请在编译结束后重试")
+            } else {
+                fileError = FileError(title: "无法打开 PDF", message: "无法读取 \(url.lastPathComponent)。如果文件正在编译，请在编译完成后重试。")
+            }
+            return
+        }
+        addPDFTab(tab)
+    }
+
+    private func makePDFTab(at url: URL, access: PDFFileAccess,
+                            savedPage: Int? = nil, bookmark: Data? = nil) -> OpenPDFTab? {
+        let id = readingPositionStore.identifier(for: url)
+        let revision = PDFFileRevision(url: url)
+        guard let revision, let data = revision.readCompletePDF(at: url),
+              let document = PDFDocument(data: data), document.pageCount > 0 else { return nil }
+        let page = savedPage ?? readingPositionStore.pageNumber(for: id, maxPageCount: document.pageCount) ?? 1
+        let favorites = pageFavoriteStore.favorites(for: id, maxPageCount: document.pageCount)
+        return OpenPDFTab(id: id, url: url, document: document, access: access,
+                          livePreview: makeLivePreview(for: url, revision: revision),
+                          sessionBookmark: ReaderSession.Tab.bookmark(for: url) ?? bookmark,
+                          currentPageNumber: min(max(1, page), document.pageCount), totalPageCount: document.pageCount,
+                          pageHistory: [], hasUnsavedChanges: false, favorites: favorites)
+    }
+
+    private func makeLivePreview(for url: URL, revision: PDFFileRevision?) -> PDFLivePreview {
+        let id = readingPositionStore.identifier(for: url)
+        let preview = PDFLivePreview(url: url)
+        preview.start(from: revision, canReload: {
+            guard !isSavingPDF, let tab = openPDFTabs.first(where: { $0.id == id }),
+                  !tab.hasUnsavedChanges, pendingCloseAction == nil else { return false }
+            return id != selectedPDFTabID ||
+                (!hasUnsavedPDFChanges && displaySession.view?.canReloadFromDisk != false)
+        }, apply: { data in
+            guard let index = openPDFTabs.firstIndex(where: { $0.id == id }),
+                  let next = PDFDocument(data: data), next.pageCount > 0 else { return false }
+            openPDFTabs[index].document = next
+            openPDFTabs[index].totalPageCount = next.pageCount
+            openPDFTabs[index].currentPageNumber = max(1, min(openPDFTabs[index].currentPageNumber, next.pageCount))
+            if selectedPDFTabID == id {
+                searchNavigationCommand = SearchNavigationCommand(selection: nil, id: searchNavigationCommand.id + 1)
+                pdfDocument = next
+            }
+            return true
+        })
+        return preview
+    }
+
+    private func addPDFTab(_ newTab: OpenPDFTab) {
+        guard pendingCloseAction == nil else { return }
+        storeCurrentPDFTabState()
+
+        guard openPDFTabs.count >= maximumOpenPDFTabCount,
+              let oldestTab = openPDFTabs.first else {
+            appendAndShowPDFTab(newTab)
+            return
+        }
+
+        if oldestTab.hasUnsavedChanges {
+            pendingTabLimitNewTab = newTab
+            pendingTabLimitOldestTabID = oldestTab.id
+            pendingCloseAction = .replaceOldestTabForNewPDF
+            isShowingSaveConfirmation = true
+            return
+        }
+
+        replaceOldestPDFTab(with: newTab, removing: oldestTab.id)
+    }
+
+    private func receiveRealtimeFrame(_ message: RtexMessage, _ connection: RtexConnection) {
+        let id = "rtex:" + message.session.uuidString
+        if let index = openPDFTabs.firstIndex(where: { $0.id == id }),
+           let session = openPDFTabs[index].realtime, session.connection === connection {
+            if message.type == "show" {
+                showRealtimeTab(id)
+                return
+            }
+            if message.type == "caret", session.setCaret(message), selectedPDFTabID == id {
+                if let view = displaySession.view, view.document === openPDFTabs[index].document {
+                    view.showRealtimeCaret(session.caret, reveal: true)
+                }
+            } else if message.type == "frame", let document = session.apply(message) {
+                openPDFTabs[index].document = document
+                openPDFTabs[index].totalPageCount = document.pageCount
+                openPDFTabs[index].currentPageNumber = min(openPDFTabs[index].currentPageNumber, document.pageCount)
+                if selectedPDFTabID == id {
+                    pdfDocument = document
+                    searchNavigationCommand = SearchNavigationCommand(selection: nil, id: searchNavigationCommand.id + 1)
+                }
+            }
+            return
+        }
+        guard message.type == "frame", let name = message.name, message.base != nil else { return }
+        guard pendingCloseAction == nil else { connection.stopPreview(); return }
+        let session = RtexPreviewSession(id: message.session, connection: connection, name: name)
+        guard let document = session.apply(message) else { return }
+        addPDFTab(OpenPDFTab(id: id, url: session.fileURL, document: document, realtime: session, currentPageNumber: 1,
+                             totalPageCount: document.pageCount, pageHistory: [], hasUnsavedChanges: false, favorites: []))
+    }
+
+    private func disconnectRealtime(_ connection: RtexConnection) {
+        if pendingTabLimitNewTab?.realtime?.connection === connection {
+            isShowingSaveConfirmation = false
+            cancelPendingClose()
+        }
+        for id in openPDFTabs.filter({ $0.realtime?.connection === connection }).map(\.id) {
+            closePDFTab(id)
+        }
+    }
+
+    private func appendAndShowPDFTab(_ tab: OpenPDFTab) {
+        openPDFTabs.append(tab)
+        loadPDFTab(tab)
+        sendZoomCommand(.fitWidth)
+
+        if tab.currentPageNumber > 1 {
+            restoreReadingPosition(tab.currentPageNumber)
+        }
+        if let session = tab.realtime {
+            session.connection.acknowledge(session: session.id, revision: session.revision)
+            showRealtimeTab(tab.id)
+        }
+    }
+
+    private func showRealtimeTab(_ id: String) {
+        switchToPDFTab(id)
+        DispatchQueue.main.async {
+            guard selectedPDFTabID == id else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            let window = displaySession.view?.window ?? NSApp.mainWindow
+            if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+            window?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    private func replaceOldestPDFTab(with newTab: OpenPDFTab, removing oldestTabID: String) {
+        if let oldestIndex = openPDFTabs.firstIndex(where: { $0.id == oldestTabID }) {
+            let realtime = openPDFTabs[oldestIndex].realtime
+            openPDFTabs[oldestIndex].livePreview?.stop()
+            openPDFTabs.remove(at: oldestIndex)
+            realtime?.connection.stopPreview()
+        }
+
+        appendAndShowPDFTab(newTab)
+        clearPendingTabLimitReplacement()
+    }
+
+    private func sendZoomCommand(_ action: ZoomAction) {
+        zoomCommand = ZoomCommand(
+            action: action,
+            id: zoomCommand.id + 1
+        )
+    }
+
+    private func switchToPDFTab(_ tabID: String) {
+        guard tabID != selectedPDFTabID,
+              let tab = openPDFTabs.first(where: { $0.id == tabID }) else {
+            return
+        }
+
+        finishCurrentTextAnnotationEditing()
+        storeCurrentPDFTabState()
+        loadPDFTab(tab)
+        sendZoomCommand(.fitWidth)
+        restoreReadingPosition(tab.currentPageNumber)
+    }
+
+    private func requestClosePDFTab(_ tabID: String) {
+        guard !isSavingPDF, pendingCloseAction == nil else { return }
+        finishCurrentTextAnnotationEditing()
+        storeCurrentPDFTabState()
+
+        guard let tab = openPDFTabs.first(where: { $0.id == tabID }) else {
+            return
+        }
+
+        if tab.hasUnsavedChanges {
+            if tabID != selectedPDFTabID {
+                loadPDFTab(tab)
+                sendZoomCommand(.fitWidth)
+                restoreReadingPosition(tab.currentPageNumber)
+            }
+            pendingCloseAction = .closePDFTab(tabID)
+            isShowingSaveConfirmation = true
+            return
+        }
+
+        closePDFTab(tabID)
+    }
+
+    private func closePDFTab(_ tabID: String) {
+        storeCurrentPDFTabState()
+
+        guard let closingIndex = openPDFTabs.firstIndex(where: { $0.id == tabID }) else {
+            return
+        }
+
+        let wasSelected = selectedPDFTabID == tabID
+        let replacementIndex: Int?
+        if openPDFTabs.indices.contains(closingIndex + 1) {
+            replacementIndex = closingIndex + 1
+        } else if openPDFTabs.indices.contains(closingIndex - 1) {
+            replacementIndex = closingIndex - 1
+        } else {
+            replacementIndex = nil
+        }
+        let replacementTab = replacementIndex.map { openPDFTabs[$0] }
+
+        let closedRealtime = openPDFTabs[closingIndex].realtime
+        openPDFTabs[closingIndex].livePreview?.stop()
+        openPDFTabs.remove(at: closingIndex)
+
+        if wasSelected {
+            if let replacementTab {
+                loadPDFTab(replacementTab)
+                sendZoomCommand(.fitWidth)
+                restoreReadingPosition(replacementTab.currentPageNumber)
+            } else {
+                clearDisplayedPDF()
+            }
+        }
+        closedRealtime?.connection.stopPreview()
+    }
+
+    private func requestRenamePDFTab(_ tabID: String) {
+        guard !isSavingPDF, pendingCloseAction == nil,
+              let tab = openPDFTabs.first(where: { $0.id == tabID }), tab.realtime == nil else {
+            return
+        }
+
+        renamingPDFTabID = tabID
+        pendingPDFName = tab.url.deletingPathExtension().lastPathComponent
+        isShowingRenamePDFDialog = true
+    }
+
+    private func confirmRenamePDFTab() {
+        guard !isSavingPDF, pendingCloseAction == nil, let renamingPDFTabID,
+              let index = openPDFTabs.firstIndex(where: { $0.id == renamingPDFTabID }) else {
+            cancelRenamePDFTab()
+            return
+        }
+
+        let trimmedName = pendingPDFName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            cancelRenamePDFTab()
+            return
+        }
+
+        let oldURL = openPDFTabs[index].url
+        let newBaseName = URL(fileURLWithPath: trimmedName).deletingPathExtension().lastPathComponent
+        let newURL = oldURL
+            .deletingLastPathComponent()
+            .appendingPathComponent(newBaseName)
+            .appendingPathExtension(oldURL.pathExtension.isEmpty ? "pdf" : oldURL.pathExtension)
+
+        guard oldURL != newURL else {
+            cancelRenamePDFTab()
+            return
+        }
+
+        let newIdentifier = readingPositionStore.identifier(for: newURL)
+        guard !openPDFTabs.contains(where: { $0.id == newIdentifier }),
+              !FileManager.default.fileExists(atPath: newURL.path) else {
+            cancelRenamePDFTab()
+            return
+        }
+
+        guard movePDFFile(from: oldURL, to: newURL) else {
+            cancelRenamePDFTab()
+            return
+        }
+        regionLibrary.relocateDocument(from: oldURL, to: newURL)
+        pageFavoriteStore.save(favorites: openPDFTabs[index].favorites, for: newIdentifier, maxPageCount: openPDFTabs[index].totalPageCount)
+        pageFavoriteStore.save(favorites: [], for: renamingPDFTabID, maxPageCount: openPDFTabs[index].totalPageCount)
+        readingPositionStore.save(pageNumber: openPDFTabs[index].currentPageNumber, for: newIdentifier, maxPageCount: openPDFTabs[index].totalPageCount)
+
+        openPDFTabs[index].id = newIdentifier
+        openPDFTabs[index].url = newURL
+        openPDFTabs[index].sessionBookmark = ReaderSession.Tab.bookmark(for: newURL)
+        openPDFTabs[index].livePreview?.stop()
+        openPDFTabs[index].livePreview = makeLivePreview(for: newURL, revision: PDFFileRevision(url: newURL))
+
+        if selectedPDFTabID == renamingPDFTabID {
+            selectedPDFTabID = newIdentifier
+            currentPDFIdentifier = newIdentifier
+            currentPDFURL = newURL
+            saveCurrentReadingPosition(currentPageNumber)
+        }
+
+        cancelRenamePDFTab()
+    }
+
+    private func cancelRenamePDFTab() {
+        renamingPDFTabID = nil
+        pendingPDFName = ""
+    }
+
+    private func movePDFFile(from oldURL: URL, to newURL: URL) -> Bool {
+        let oldAccessGranted = oldURL.startAccessingSecurityScopedResource()
+        let folderURL = oldURL.deletingLastPathComponent()
+        let folderAccessGranted = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if oldAccessGranted {
+                oldURL.stopAccessingSecurityScopedResource()
+            }
+            if folderAccessGranted {
+                folderURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        var coordinationError: NSError?
+        var moveError: Error?
+        var didMove = false
+
+        NSFileCoordinator().coordinate(
+            writingItemAt: oldURL,
+            options: .forMoving,
+            writingItemAt: newURL,
+            options: .forReplacing,
+            error: &coordinationError
+        ) { coordinatedOldURL, coordinatedNewURL in
+            do {
+                try FileManager.default.moveItem(at: coordinatedOldURL, to: coordinatedNewURL)
+                didMove = true
+            } catch {
+                moveError = error
+            }
+        }
+
+        return didMove && coordinationError == nil && moveError == nil
+    }
+
+    private func revealPDFTabInFinder(_ tabID: String) {
+        guard let tab = openPDFTabs.first(where: { $0.id == tabID }) else {
+            return
+        }
+
+        NSWorkspace.shared.activateFileViewerSelecting([tab.url])
+    }
+
+    private func loadPDFTab(_ tab: OpenPDFTab) {
+        regionLibrary.registerDocument(tab.url)
+        selectedPDFTabID = tab.id
+        currentPDFIdentifier = tab.id
+        currentPDFURL = tab.url
+        pdfDocument = tab.document
+        currentPageNumber = tab.currentPageNumber
+        totalPageCount = tab.totalPageCount
+        pageHistory = tab.pageHistory
+        hasUnsavedPDFChanges = tab.hasUnsavedChanges
+        pageFavorites = tab.favorites
+        selectedAnnotationTool = .browse
+        suppressNextPenDrawingClick = false
+        scheduleSearchResultScrollRestoration()
+    }
+
+    private func storeCurrentPDFTabState() {
+        guard let selectedPDFTabID,
+              let index = openPDFTabs.firstIndex(where: { $0.id == selectedPDFTabID }) else {
+            return
+        }
+
+        openPDFTabs[index].currentPageNumber = currentPageNumber
+        openPDFTabs[index].totalPageCount = totalPageCount
+        openPDFTabs[index].pageHistory = pageHistory
+        openPDFTabs[index].hasUnsavedChanges = hasUnsavedPDFChanges
+        openPDFTabs[index].favorites = pageFavorites
+    }
+
+    private func sendPageCommand(
+        _ action: PageAction,
+        pageNumber: Int,
+        recordsHistory: Bool = true
+    ) {
+        pageCommand = PageCommand(
+            action: action,
+            pageNumber: pageNumber,
+            recordsHistory: recordsHistory,
+            id: pageCommand.id + 1
+        )
+    }
+
+    private func jumpToRememberedPage() {
+        guard let targetPage = pageHistory.popLast(),
+              targetPage >= 1,
+              targetPage <= totalPageCount else {
+            return
+        }
+        storeCurrentPDFTabState()
+
+        sendPageCommand(
+            .goToPage,
+            pageNumber: targetPage,
+            recordsHistory: false
+        )
+    }
+
+    private func rememberPageChange(from previousPageNumber: Int, to currentPageNumber: Int) {
+        guard previousPageNumber != currentPageNumber,
+              previousPageNumber >= 1,
+              previousPageNumber <= totalPageCount else {
+            return
+        }
+
+        pageHistory.append(previousPageNumber)
+        storeCurrentPDFTabState()
+    }
+
+    private func restoreReadingPosition(_ pageNumber: Int) {
+        DispatchQueue.main.async {
+            sendPageCommand(
+                .goToPage,
+                pageNumber: pageNumber,
+                recordsHistory: false
+            )
+        }
+    }
+
+    private func saveCurrentReadingPosition(_ pageNumber: Int) {
+        guard let currentPDFIdentifier = currentPDFIdentifier,
+              pageNumber >= 1,
+              pageNumber <= totalPageCount else {
+            return
+        }
+
+        readingPositionStore.save(
+            pageNumber: pageNumber,
+            for: currentPDFIdentifier,
+            maxPageCount: totalPageCount
+        )
+    }
+
+    private func dismissSearchFocus() {
+        searchDismissSignal += 1
+    }
+
+    private func jumpToSearchMatch(_ match: PDFSearchMatch) {
+        searchNavigationCommand = SearchNavigationCommand(
+            selection: match.selection,
+            id: searchNavigationCommand.id + 1
+        )
+    }
+
+    private func scheduleSearchResultScrollRestoration() {
+        let targetID: String?
+        if let searchScrollMemoryKey {
+            targetID = searchResultScrollPositions[searchScrollMemoryKey]
+        } else {
+            targetID = nil
+        }
+
+        DispatchQueue.main.async {
+            searchResultRestoreCommand = SearchResultRestoreCommand(
+                targetID: targetID,
+                id: searchResultRestoreCommand.id + 1
+            )
+        }
+    }
+
+    private func finishCurrentTextAnnotationEditing() {
+        guard let document = pdfDocument else { return }
+        NotificationCenter.default.post(name: .paperFinishTextEditing, object: document)
+    }
+
+    private func synchronizeTextAnnotationStyle(_ style: TextBoxStyle) {
+        guard selectedAnnotationTool == .textBox else { return }
+        if textBoxFontSize != style.fontSize { textBoxFontSize = style.fontSize }
+        if textBoxStyle.fontSize != style.fontSize || !textBoxStyle.color.isEqual(style.color) || textBoxStyle.fill != style.fill {
+            textBoxStyle = style
+        }
+        if let index = textBoxColorSlots.firstIndex(where: { $0.isEqual(style.color) }) {
+            if selectedTextBoxColorIndex != index { selectedTextBoxColorIndex = index }
+        } else if textBoxColorSlots.indices.contains(selectedTextBoxColorIndex) {
+            if !textBoxColorSlots[selectedTextBoxColorIndex].isEqual(style.color) {
+                textBoxColorSlots[selectedTextBoxColorIndex] = style.color
+            }
+        }
+    }
+
+    private func markPDFAsModified(document: PDFDocument) {
+        if openPDFTabs.contains(where: { $0.document === document && $0.realtime != nil }) { return }
+        if let index = openPDFTabs.firstIndex(where: { $0.document === document }),
+           !openPDFTabs[index].hasUnsavedChanges {
+            openPDFTabs[index].hasUnsavedChanges = true
+        }
+        if pdfDocument === document, !hasUnsavedPDFChanges {
+            hasUnsavedPDFChanges = true
+            storeCurrentPDFTabState()
+        }
+    }
+
+    private func markFavoritesAsModified() {
+        guard !openPDFTabs.contains(where: { $0.id == selectedPDFTabID && $0.realtime != nil }) else { return }
+        hasUnsavedPDFChanges = true
+        storeCurrentPDFTabState()
+    }
+
+    private func handleAppTerminationRequest() -> Bool {
+        if isSavingPDF || pendingCloseAction != nil || !pendingQuitTabIDs.isEmpty { return true }
+        finishCurrentTextAnnotationEditing()
+        storeCurrentPDFTabState()
+        (sessionBeforeQuit ?? sessionRecord).save()
+        let unsavedTabIDs = openPDFTabs.filter { $0.hasUnsavedChanges }.map(\.id)
+        guard !unsavedTabIDs.isEmpty else { return false }
+
+        if sessionBeforeQuit == nil { sessionBeforeQuit = sessionRecord }
+        beginQuitConfirmation(for: unsavedTabIDs)
+        return true
+    }
+
+    private func saveAndContinuePendingClose() {
+        guard !isSavingPDF, let action = pendingCloseAction else {
+            return
+        }
+        let target: String?
+        switch action {
+        case .closePDFTab(let id): target = id
+        case .replaceOldestTabForNewPDF: target = pendingTabLimitOldestTabID
+        case .quitApp: target = pendingQuitTabIDs.first
+        }
+        if let doc = openPDFTabs.first(where: { $0.id == target })?.document {
+            NotificationCenter.default.post(name: .paperFinishTextEditing, object: doc)
+            afterRendering(doc) { completePendingClose(action, saving: true) }
+        } else {
+            cancelPendingClose()
+        }
+    }
+
+    private func afterRendering(_ document: PDFDocument, action: @escaping @MainActor () -> Void) {
+        isSavingPDF = true
+        Task { @MainActor in
+            await FinalTextRendering.wait(for: document)
+            isSavingPDF = false
+            action()
+        }
+    }
+
+    private func discardAndContinuePendingClose() {
+        guard let action = pendingCloseAction else { return }
+        completePendingClose(action, saving: false)
+    }
+
+    private func completePendingClose(_ action: PendingPDFCloseAction, saving: Bool) {
+        guard pendingCloseAction == action else { return }
+        let target: String?
+        switch action {
+        case .closePDFTab(let id): target = id
+        case .replaceOldestTabForNewPDF: target = pendingTabLimitOldestTabID
+        case .quitApp: target = pendingQuitTabIDs.first
+        }
+        guard let target, !saving || savePDFTabChanges(target) else { cancelPendingClose(); return }
+        if !saving, let index = openPDFTabs.firstIndex(where: { $0.id == target }) {
+            openPDFTabs[index].hasUnsavedChanges = false
+            if selectedPDFTabID == target { hasUnsavedPDFChanges = false }
+        }
+        pendingCloseAction = nil
+        switch action {
+        case .closePDFTab: closePDFTab(target)
+        case .replaceOldestTabForNewPDF:
+            guard let newTab = pendingTabLimitNewTab else { clearPendingTabLimitReplacement(); return }
+            replaceOldestPDFTab(with: newTab, removing: target)
+        case .quitApp: continuePendingQuitAfterCurrentChoice()
+        }
+    }
+
+    private func cancelPendingClose() {
+        pendingCloseAction = nil
+        sessionBeforeQuit = nil
+        let preview = pendingTabLimitNewTab?.realtime
+        clearPendingTabLimitReplacement()
+        preview?.connection.stopPreview()
+        pendingQuitTabIDs = []
+    }
+
+    private func clearPendingTabLimitReplacement() {
+        pendingTabLimitNewTab = nil
+        pendingTabLimitOldestTabID = nil
+    }
+
+    private func savePDFTabChanges(_ tabID: String) -> Bool {
+        guard let index = openPDFTabs.firstIndex(where: { $0.id == tabID }) else { return false }
+        let tab = openPDFTabs[index]
+        guard tab.realtime == nil else { return false }
+        guard tab.hasUnsavedChanges else { return true }
+        do {
+            try PDFDocumentStore.write(tab.document, to: tab.url, replacing: tab.livePreview?.loadedRevision)
+        } catch {
+            showSaveError(error, for: tab.url)
+            return false
+        }
+        tab.livePreview?.didSave()
+        if let bookmark = ReaderSession.Tab.bookmark(for: tab.url) {
+            openPDFTabs[index].sessionBookmark = bookmark
+        }
+        regionLibrary.registerDocument(tab.url)
+        pageFavoriteStore.save(favorites: tab.favorites, for: tab.id, maxPageCount: tab.totalPageCount)
+        openPDFTabs[index].hasUnsavedChanges = false
+        if selectedPDFTabID == tabID { hasUnsavedPDFChanges = false }
+        return true
+    }
+
+    private func showSaveError(_ error: Error, for url: URL) {
+        DispatchQueue.main.async {
+            fileError = FileError(title: "无法保存 PDF", message: "\(url.lastPathComponent)\n\(error.localizedDescription)")
+        }
+    }
+
+    private func clearDisplayedPDF() {
+        pdfDocument = nil
+        currentPDFURL = nil
+        currentPDFIdentifier = nil
+        selectedPDFTabID = nil
+        currentPageNumber = 0
+        totalPageCount = 0
+        pageHistory = []
+        pageFavorites = []
+        searchText = ""
+        searchNavigationCommand = SearchNavigationCommand(selection: nil, id: searchNavigationCommand.id + 1)
+        selectedAnnotationTool = .browse
+        suppressNextPenDrawingClick = false
+    }
+
+    private func saveAnnotationSettings() {
+        annotationSettingsStore.save(
+            penColorSlots: penColorSlots,
+            penLineWidths: penLineWidths,
+            selectedPenColorIndex: selectedPenColorIndex,
+            selectedPenLineWidthIndex: selectedPenLineWidthIndex,
+            penMode: selectedPenMode,
+            selectedGeometricShape: selectedGeometricShape,
+            highlighterColorSlots: highlighterColorSlots,
+            highlighterLineWidths: highlighterLineWidths,
+            selectedHighlighterColorIndex: selectedHighlighterColorIndex,
+            selectedHighlighterLineWidthIndex: selectedHighlighterLineWidthIndex,
+            highlighterMode: selectedHighlighterMode,
+            highlighterOpacity: highlighterOpacity,
+            textBoxColorSlots: textBoxColorSlots,
+            textBoxFontSize: textBoxFontSize,
+            selectedTextBoxColorIndex: selectedTextBoxColorIndex,
+            eraserDiameters: eraserDiameters,
+            selectedEraserDiameterIndex: selectedEraserDiameterIndex,
+            eraserMode: eraserStyle.mode,
+            textBoxFill: textBoxStyle.fill
+        )
+    }
+
+    private var visiblePDFTabs: [PDFTabItem] {
+        openPDFTabs.map { tab in
+            PDFTabItem(
+                id: tab.id,
+                title: tab.url.deletingPathExtension().lastPathComponent
+            )
+        }
+    }
+
+    private var isSearchResultsVisible: Bool {
+        pdfDocument != nil && !trimmedSearchText.isEmpty
+    }
+
+    private var trimmedSearchText: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var searchScrollMemoryKey: String? {
+        guard let currentPDFIdentifier,
+              !trimmedSearchText.isEmpty else {
+            return nil
+        }
+
+        return currentPDFIdentifier + "\u{1F}" + trimmedSearchText.lowercased()
+    }
+
+    private var searchResultScrollPositionBinding: Binding<String?> {
+        let key = searchScrollMemoryKey
+        return Binding(
+            get: {
+                key.flatMap { searchResultScrollPositions[$0] }
+            },
+            set: { newValue in
+                if let key, key == searchScrollMemoryKey, let newValue {
+                    searchResultScrollPositions[key] = newValue
+                }
+            }
+        )
+    }
+
+    private var searchQuery: PDFSearchQuery {
+        PDFSearchQuery(document: pdfDocument, text: trimmedSearchText)
+    }
+
+    private var searchMatches: [PDFSearchMatch] {
+        completedSearch == searchQuery ? searchResults : []
+    }
+
+    private func findSearchMatches(in document: PDFDocument, keyword: String) -> [PDFSearchMatch] {
+        document
+            .findString(keyword, withOptions: .caseInsensitive)
+            .enumerated()
+            .compactMap { resultIndex, selection -> PDFSearchMatch? in
+                guard let page = selection.pages.first else {
+                    return nil
+                }
+
+                let pageIndex = document.index(for: page)
+                guard pageIndex != NSNotFound else {
+                    return nil
+                }
+
+                return PDFSearchMatch(
+                    id: "\(pageIndex + 1)-\(resultIndex)",
+                    pageNumber: pageIndex + 1,
+                    snippet: searchSnippet(for: selection, on: page, keyword: keyword),
+                    selection: selection
+                )
+            }
+    }
+
+    private var searchPageGroups: [PDFSearchPageGroup] {
+        let matches = searchMatches
+        let groupedMatches = Dictionary(grouping: matches, by: \.pageNumber)
+
+        return groupedMatches
+            .keys
+            .sorted()
+            .compactMap { pageNumber in
+                guard let matches = groupedMatches[pageNumber] else {
+                    return nil
+                }
+
+                return PDFSearchPageGroup(pageNumber: pageNumber, matches: matches)
+            }
+    }
+
+    private func searchSnippet(for selection: PDFSelection, on page: PDFPage, keyword: String) -> String {
+        let bounds = selection.bounds(for: page)
+        let expandedBounds = bounds.insetBy(dx: -150, dy: -18)
+        let rawSnippet = page.selection(for: expandedBounds)?.string ?? selection.string ?? keyword
+        let collapsed = rawSnippet
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        guard collapsed.count > 220 else {
+            return collapsed
+        }
+
+        return clippedSnippet(collapsed, keyword: keyword, maxLength: 220)
+    }
+
+    private func clippedSnippet(_ text: String, keyword: String, maxLength: Int) -> String {
+        guard text.count > maxLength else {
+            return text
+        }
+
+        let keywordRange = text.range(of: keyword, options: .caseInsensitive)
+        let keywordOffset = keywordRange.map { text.distance(from: text.startIndex, to: $0.lowerBound) } ?? text.count / 2
+        let startOffset = max(0, keywordOffset - maxLength / 2)
+        let endOffset = min(text.count, startOffset + maxLength)
+        let startIndex = text.index(text.startIndex, offsetBy: startOffset)
+        let endIndex = text.index(text.startIndex, offsetBy: endOffset)
+        let prefix = startOffset > 0 ? "..." : ""
+        let suffix = endOffset < text.count ? "..." : ""
+        return prefix + String(text[startIndex..<endIndex]) + suffix
+    }
+
+    private var sidebarBookmarks: [PDFBookmarkItem] {
+        guard let pdfDocument,
+              let outlineRoot = pdfDocument.outlineRoot else {
+            return []
+        }
+
+        return bookmarkItems(
+            from: outlineRoot,
+            document: pdfDocument,
+            prefix: [],
+            depth: 0,
+            maxDepth: 3
+        )
+    }
+
+    private func bookmarkItems(
+        from outline: PDFOutline,
+        document: PDFDocument,
+        prefix: [Int],
+        depth: Int,
+        maxDepth: Int
+    ) -> [PDFBookmarkItem] {
+        guard depth < maxDepth else {
+            return []
+        }
+
+        var items: [PDFBookmarkItem] = []
+        for index in 0..<outline.numberOfChildren {
+            guard let child = outline.child(at: index) else {
+                continue
+            }
+
+            let numberPath = prefix + [index + 1]
+            if let title = child.label?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !title.isEmpty,
+               let page = outlinePage(for: child, document: document) {
+                let pageIndex = document.index(for: page)
+                if pageIndex != NSNotFound {
+                    items.append(
+                        PDFBookmarkItem(
+                            numberPath: numberPath,
+                            title: title,
+                            pageNumber: pageIndex + 1,
+                            level: depth
+                        )
+                    )
+                }
+            }
+
+            items.append(
+                contentsOf: bookmarkItems(
+                    from: child,
+                    document: document,
+                    prefix: numberPath,
+                    depth: depth + 1,
+                    maxDepth: maxDepth
+                )
+            )
+        }
+
+        return items
+    }
+
+    private func outlinePage(for outline: PDFOutline, document: PDFDocument) -> PDFPage? {
+        if let page = outline.destination?.page {
+            return page
+        }
+
+        if let action = outline.action as? PDFActionGoTo {
+            return action.destination.page
+        }
+
+        return nil
+    }
+}
+
+private struct SearchResultsSidebarView: View {
+    let groups: [PDFSearchPageGroup]
+    let keyword: String
+    @Binding var scrollPositionID: String?
+    let restoreCommand: SearchResultRestoreCommand
+    let jumpToMatch: (PDFSearchMatch) -> Void
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            searchResultsScrollView
+                .scrollPosition(id: $scrollPositionID, anchor: .top)
+                .onAppear {
+                    restoreScrollPosition(with: proxy)
+                }
+                .onChange(of: restoreCommand.id) { _, _ in
+                    restoreScrollPosition(with: proxy)
+                }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.gray.opacity(0.08))
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.12))
+                .frame(width: 1)
+        }
+    }
+
+    private var searchResultsScrollView: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(groups) { group in
+                    searchPageHeader(group.pageNumber)
+
+                    ForEach(Array(group.matches.enumerated()), id: \.element.id) { index, match in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.20))
+                                .frame(height: 1)
+                                .padding(.horizontal, 10)
+                        }
+
+                        searchResultButton(for: match)
+                    }
+                }
+            }
+            .scrollTargetLayout()
+        }
+    }
+
+    private func searchPageHeader(_ pageNumber: Int) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.48))
+                .frame(height: 2.4)
+                .padding(.top, 10)
+
+            Text("\(pageNumber)")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.primary.opacity(0.86))
+                .padding(.top, 9)
+                .padding(.horizontal, 10)
+        }
+    }
+
+    private func searchResultButton(for match: PDFSearchMatch) -> some View {
+        Button {
+            jumpToMatch(match)
+        } label: {
+            Text(highlightedSnippet(match.snippet))
+                .font(.system(size: 12))
+                .foregroundColor(.primary.opacity(0.82))
+                .lineLimit(5)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .id(match.id)
+    }
+
+    private func restoreScrollPosition(with proxy: ScrollViewProxy) {
+        guard let targetID = restoreCommand.targetID,
+              groups.contains(where: { group in
+                  group.matches.contains(where: { $0.id == targetID })
+              }) else {
+            return
+        }
+
+        DispatchQueue.main.async {
+            proxy.scrollTo(targetID, anchor: .top)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                proxy.scrollTo(targetID, anchor: .top)
+            }
+        }
+    }
+
+    private func highlightedSnippet(_ snippet: String) -> AttributedString {
+        var attributed = AttributedString(snippet)
+        guard !keyword.isEmpty else {
+            return attributed
+        }
+
+        var searchStart = snippet.startIndex
+
+        while let range = snippet.range(of: keyword, options: .caseInsensitive, range: searchStart..<snippet.endIndex) {
+            if let attributedRange = Range(range, in: attributed) {
+                attributed[attributedRange].backgroundColor = Color(nsColor: .selectedTextBackgroundColor)
+            }
+            searchStart = range.upperBound
+        }
+
+        return attributed
+    }
+}
+
+private struct SidebarResizeHandleView: View {
+    let onDragStarted: () -> Void
+    let onDragEnded: (CGFloat) -> Void
+
+    @State private var isDragging = false
+    @State private var isHovering = false
+
+    var body: some View {
+        ZStack {
+            Color.clear
+
+            Rectangle()
+                .fill(Color.primary.opacity(isHovering || isDragging ? 0.32 : 0.16))
+                .frame(width: isHovering || isDragging ? 2 : 1.2)
+        }
+            .frame(width: 18)
+            .contentShape(Rectangle())
+            .onHover { isHovering in
+                self.isHovering = isHovering
+                if isHovering || isDragging {
+                    NSCursor.resizeLeftRight.set()
+                } else {
+                    NSCursor.arrow.set()
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if !isDragging {
+                            isDragging = true
+                            onDragStarted()
+                        }
+                        NSCursor.resizeLeftRight.set()
+                    }
+                    .onEnded { value in
+                        isDragging = false
+                        onDragEnded(value.translation.width)
+                        if isHovering {
+                            NSCursor.resizeLeftRight.set()
+                        } else {
+                            NSCursor.arrow.set()
+                        }
+                    }
+            )
+    }
+}
+
+#if DEBUG
+#Preview {
+    ContentView()
+}
+#endif

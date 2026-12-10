@@ -1,0 +1,34 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'none'; object-src 'none'">
+<link rel="stylesheet" href="katex.min.css"><script src="katex.min.js"></script>
+<style>
+html,body { margin:0; padding:0; background:transparent; }
+#formula { position:absolute; left:8px; top:8px; color:black; font-size:20px; white-space:nowrap; }
+#formula * { color:inherit !important; }
+.katex { font-size:1em; }
+.katex-display { margin:0; text-align:left; }
+</style></head><body><div id="formula"></div><script>
+window.renderFormula = async (source, display) => {
+  const element = document.getElementById('formula');
+  katex.render(source, element, { displayMode:display, output:'html', throwOnError:true,
+    trust:false, strict:'ignore', maxExpand:1000, maxSize:20 });
+  // Layout requests the faces used by this formula before awaiting the font set.
+  element.getBoundingClientRect();
+  await document.fonts.ready;
+  const bases = [...element.querySelectorAll('.katex-html > .katex-base, .katex-html > .katex-tag')];
+  const boxes = bases.map(base => base.getBoundingClientRect());
+  if (!boxes.length) throw new Error('Empty formula');
+  // A zero-size inline box measures the real baseline, including the CSS keyword "baseline".
+  const marker = document.createElement('span');
+  marker.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+  bases[0].prepend(marker);
+  const baseline = marker.getBoundingClientRect().top;
+  marker.remove();
+  const left = Math.min(...boxes.map(box => box.left))-1;
+  const top = Math.min(...boxes.map(box => box.top))-1;
+  const right = Math.max(...boxes.map(box => box.right))+1;
+  const bottom = Math.max(...boxes.map(box => box.bottom))+1;
+  return { x:left, y:top, width:right-left, height:bottom-top, descent:bottom-baseline };
+};
+</script></body></html>

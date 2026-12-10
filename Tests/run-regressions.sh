@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+output="$(mktemp -d /tmp/Paper-regressions.XXXXXX)"
+sources=(
+    Paper/AnnotationTool.swift
+    Paper/AnnotationDisplayResolution.swift
+    Paper/AnnotationDrawingOverlay.swift
+    Paper/TextAnnotationPresentation.swift
+    Paper/TextAnnotation.swift
+    Paper/TextAnnotationController.swift
+    Paper/PDFLinkPreviewView.swift
+    Paper/PDFDisplaySession.swift
+    Paper/TeXPreview.swift
+    Paper/PDFDocumentStore.swift
+    Paper/RtexBridge.swift
+    Paper/RtexPDFRenderer.swift
+    Paper/PDFRegionSelectionController.swift
+    Paper/PDFRegionSnapshot.swift
+    Paper/PDFImageInteraction.swift
+    Paper/OCRConfiguration.swift
+    Paper/OCRCredentialVault.swift
+    Paper/OCRHTTPTransport.swift
+    Paper/OCRRecognitionService.swift
+    Paper/OCRRecognitionController.swift
+    Paper/TranslationService.swift
+    Paper/TranslationSettings.swift
+    Paper/PDFTranslationController.swift
+    Paper/PDFKitView.swift
+    Paper/MathFormulaRenderer.swift
+    Paper/MathTextAttachment.swift
+    Paper/TextMarkup.swift
+    Paper/TextAnnotationContent.swift
+)
+if [ "$#" -eq 0 ]; then
+    node Tests/TeXExtensionRegression.cjs
+    set -- TeXPreviewRegression RtexPreviewRegression RtexTransportRegression OCRSettingsRegression OCRRequestRegression OCRRecognitionRegression TranslationRegression PDFRegionImageRegression RegionFavoriteRegression PDFRegionSelectionRegression PDFRegionEditingRegression PDFRegionToolbarRegression PDFScrollingRegression TextAnnotationSelectionRegression AnnotationHandoffRegression \
+        AnnotationRenderingRegression AnnotationSharpnessRegression LiveDrawingRegression \
+        TextAnnotationRegression TextAnnotationInteractionRegression TextAnnotationHostingRegression TextAnnotationFillRegression \
+        MathAnnotationRegression MathLayoutRegression
+fi
+for test in "$@"; do
+    compileSources=("${sources[@]}")
+    if [ "$test" = RtexTransportRegression ]; then
+        compileSources=(Paper/RtexBridge.swift Paper/RtexPDFRenderer.swift)
+    fi
+    if [ "$test" = OCRSettingsRegression ]; then
+        compileSources=(Paper/OCRConfiguration.swift Paper/OCRCredentialVault.swift Paper/OCRSettingsModel.swift Paper/OCRSettingsView.swift Paper/OCRSettingsWindowController.swift)
+    fi
+    if [ "$test" = OCRRequestRegression ]; then
+        compileSources=(Paper/OCRConfiguration.swift Paper/OCRHTTPTransport.swift Paper/OCRRecognitionService.swift)
+    fi
+    if [ "$test" = TextAnnotationHostingRegression ]; then compileSources+=(Paper/AnnotationOptionsBarView.swift Paper/PenToolIconView.swift); fi
+    if [ "$test" = PDFRegionToolbarRegression ]; then compileSources+=(Paper/ReaderToolbarView.swift Paper/PenToolIconView.swift); fi
+    if [ "$test" = RegionFavoriteRegression ]; then compileSources+=(Paper/RegionFavoriteLibrary.swift Paper/RegionFavoritePreviewController.swift Paper/RegionFavoritesView.swift); fi
+    printf '\nRunning %s\n' "$test"
+    xcrun swiftc -swift-version 5 -default-isolation MainActor -parse-as-library \
+        "${compileSources[@]}" "Tests/$test.swift" -o "$output/$test"
+    "$output/$test"
+done
+printf '\nAll requested tests passed. Executables: %s\n' "$output"

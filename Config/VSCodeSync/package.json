@@ -1,0 +1,25 @@
+{
+  "name": "pdf-sync-gesture",
+  "displayName": "Paper Realtime TeX",
+  "description": "Open the Realtime TeX session in Paper on macOS.",
+  "version": "0.4.0",
+  "publisher": "paper-local",
+  "engines": { "vscode": "^1.96.0" },
+  "main": "./extension.cjs",
+  "extensionKind": ["workspace"],
+  "capabilities": { "untrustedWorkspaces": { "supported": true } },
+  "contributes": {
+    "commands": [
+      { "command": "paperRtex.open", "title": "Paper: Open Realtime TeX Preview" },
+      { "command": "paperRtex.compiled", "title": "Paper: Open Compiled TeX PDF" },
+      { "command": "paperRtex.stop", "title": "Paper: Disconnect Realtime TeX Preview" }
+    ],
+    "configuration": {
+      "title": "Paper Realtime TeX",
+      "properties": {
+        "paperRtex.application": { "type": "string", "default": "Paper", "scope": "application",
+          "description": "Paper application name or absolute path to Paper.app." }
+      }
+    }
+  }
+}
