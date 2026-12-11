@@ -49,7 +49,7 @@ nonisolated enum OCRRecognitionMode: String, CaseIterable, Codable, Identifiable
 }
 
 nonisolated struct OCRConfiguration: Codable, Equatable, Sendable {
-    static let defaultsKey = "BodhiPDF.OCRConfiguration.v1"
+    static let defaultsKey = "Paper.OCRConfiguration.v2"
     var provider: OCRProvider = .simpletex
     var formulaFormat: OCRFormulaFormat = .inline
     var recognitionMode: OCRRecognitionMode = .formula

@@ -1,10 +1,11 @@
-// Runs the installed VSIX against a real rtex without bringing any UI to the foreground.
+// Runs the installed VSIX against real rtex, optionally relaying to an open Paper.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const net = require('node:net');
 const Module = require('node:module');
+const paperPort = Number(process.env.PAPER_REGRESSION_PORT || 0);
 
 const [extensionDir, globalStorage] = process.argv.slice(2);
 if (!extensionDir || !globalStorage) throw Error('Usage: node Tests/TeXLiveInstallRegression.cjs INSTALLED_EXTENSION_DIR VSCODE_GLOBAL_STORAGE');
@@ -53,7 +54,8 @@ const vscode = {
     Selection: class { constructor(active) { this.active = active; } }, Range: class {}, RelativePattern: class {},
     ViewColumn: { One: 1 }, TextEditorRevealType: { InCenterIfOutsideViewport: 1 },
     workspace: {
-        isTrusted: true, textDocuments: docs, getConfiguration: () => ({ get: (_, fallback) => fallback }),
+    isTrusted: true, textDocuments: docs, getConfiguration: name => ({ get: (key, fallback) =>
+        name === 'paperRtex' && key === 'application' ? path.join(work, 'missing', 'Paper.app') : fallback }),
         getWorkspaceFolder: () => ({ uri: uri(project) }), findFiles: async () => docs.map(d => d.uri),
         openTextDocument: async value => docs.find(d => d.fileName === value.fsPath),
         onDidChangeTextDocument: changed.event, onDidOpenTextDocument: event, onDidCloseTextDocument: event,
@@ -82,7 +84,10 @@ Module._load = function (id, ...args) { return id === 'vscode' ? vscode : origin
 const bridge = require(path.join(extensionDir, 'extension.cjs'));
 const server = net.createServer(socket => {
     sockets.add(socket);
-    socket.once('close', () => sockets.delete(socket));
+    const app = paperPort ? net.createConnection(paperPort, '127.0.0.1') : undefined;
+    app?.on('error', error => notices.push(error.message));
+    app?.on('data', data => socket.write(data));
+    socket.once('close', () => { sockets.delete(socket); app?.destroy(); });
     let buffer = '';
     socket.setEncoding('utf8');
     socket.on('data', chunk => {
@@ -91,7 +96,8 @@ const server = net.createServer(socket => {
             const packet = JSON.parse(buffer.slice(0, end));
             buffer = buffer.slice(end + 1);
             packets.push({ packet, socket });
-            if (packet.type === 'frame' && packet.base) socket.write(JSON.stringify({ type: 'ready', session: packet.session, revision: packet.revision }) + '\n');
+            if (app) app.write(JSON.stringify(packet) + '\n');
+            else if (packet.type === 'frame' && packet.base) socket.write(JSON.stringify({ type: 'ready', session: packet.session, revision: packet.revision }) + '\n');
         }
     });
 });

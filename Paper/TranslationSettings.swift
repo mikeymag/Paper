@@ -5,7 +5,7 @@ actor TranslationCredentialStore {
     static let shared = TranslationCredentialStore()
     private let service: String
 
-    init(service: String = "com.paper.translation-api") { self.service = service }
+    init(service: String = "com.paper.translation-api.v2") { self.service = service }
 
     func credentials(for provider: TranslationProvider) async throws -> TranslationCredentials? {
         try load()[provider.rawValue]
@@ -24,6 +24,13 @@ actor TranslationCredentialStore {
     }
 
     func save(_ credentials: [String: TranslationCredentials]) throws {
+        if credentials.isEmpty {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw OCRCredentialError.keychain(status)
+            }
+            return
+        }
         let value = try JSONEncoder().encode(credentials)
         let request = query
         let updated = SecItemUpdate(request as CFDictionary, [kSecValueData as String: value] as CFDictionary)
@@ -46,7 +53,7 @@ actor TranslationCredentialStore {
 }
 
 enum TranslationPreferences {
-    static let activeProviderKey = "Paper.Translation.ActiveProvider"
+    static let activeProviderKey = "Paper.Translation.ActiveProvider.v2"
 
     static var activeProvider: TranslationProvider? {
         UserDefaults.standard.string(forKey: activeProviderKey).flatMap(TranslationProvider.init(rawValue:))

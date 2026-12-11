@@ -2,6 +2,7 @@ const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const vscode = require('vscode');
 
@@ -39,10 +40,33 @@ function compiledPDFPath(main, outDirectory, job, workspace) {
     return path.resolve(dir, output, path.basename((job || name) + '.pdf'));
 }
 
+async function paperApplications(setting, isDirectory = file =>
+    fs.stat(file).then(stat => stat.isDirectory(), error => {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+        throw error;
+    })) {
+    const requested = setting?.trim();
+    const candidates = [...new Set([requested === 'Paper' ? undefined : requested,
+        '/Applications/Paper.app', path.join(os.homedir(), 'Applications', 'Paper.app'), 'Paper'].filter(Boolean))];
+    const available = await Promise.all(candidates.map(async app =>
+        !app.includes('/') || await isDirectory(app) ? app : undefined));
+    return available.filter(Boolean);
+}
+
 async function openPaper(pdf) {
-    const app = vscode.workspace.getConfiguration('paperRtex').get('application') || 'Paper';
-    const args = pdf ? ['-a', app, '--', pdf] : ['-g', '-a', app];
-    await new Promise((resolve, reject) => execFile('/usr/bin/open', args, error => error ? reject(error) : resolve()));
+    const setting = vscode.workspace.getConfiguration('paperRtex').get('application');
+    const apps = await paperApplications(setting);
+    let failure;
+    for (const app of apps) {
+        const args = pdf ? ['-a', app, '--', pdf] : ['-g', '-a', app];
+        try {
+            await new Promise((resolve, reject) => execFile('/usr/bin/open', args, error => error ? reject(error) : resolve()));
+            return;
+        } catch (error) {
+            failure = error;
+        }
+    }
+    throw Error('Install Paper.app in Applications, or set paperRtex.application to the installed app.', { cause: failure });
 }
 
 async function sourceText(file) {
@@ -446,4 +470,4 @@ function activate(context, connect = connectPaper) {
     context.subscriptions.push(vscode.commands.registerCommand('paperRtex.stop', stop));
 }
 
-module.exports = { activate, capture, ink, SP_PER_POINT, usesXeLaTeX, compiledPDFPath };
+module.exports = { activate, capture, ink, SP_PER_POINT, usesXeLaTeX, compiledPDFPath, paperApplications };

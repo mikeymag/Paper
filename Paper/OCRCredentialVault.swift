@@ -25,7 +25,8 @@ enum OCRCredentialError: LocalizedError {
 actor KeychainOCRCredentialVault: OCRCredentialVault {
     private let service: String
 
-    init(service: String = "com.bodhipdf.ocr-api") { self.service = service }
+    // Do not import credentials saved by the development builds.
+    init(service: String = "com.paper.ocr-api.v2") { self.service = service }
 
     func read(for provider: OCRProvider) throws -> String? {
         var query = query(for: provider)

@@ -21,4 +21,14 @@ assert.equal(bridge.usesXeLaTeX('% !TEX program = lualatex\n\\documentclass{ctex
 assert.equal(bridge.compiledPDFPath('/workspace/notes/test.tex', '%WORKSPACE_FOLDER%/pdf/%DOCFILE%', 'article', '/workspace'),
     '/workspace/pdf/test/article.pdf');
 assert.equal(bridge.compiledPDFPath('/workspace/notes/test.tex'), '/workspace/notes/test.pdf');
-console.log('PASS: XeLaTeX routes to compiled PDF; CTeX remains eligible for live preview.');
+async function verifyAppDiscovery() {
+    const installed = '/Applications/Paper.app';
+    const development = '/old/build/Paper.app';
+    assert.deepEqual(await bridge.paperApplications(development, async candidate => candidate === installed),
+        [installed, 'Paper']);
+    assert.deepEqual(await bridge.paperApplications(development, async () => true).then(apps => apps.slice(0, 2)),
+        [development, installed]);
+    assert.deepEqual(await bridge.paperApplications('Paper', async () => false), ['Paper']);
+    console.log('PASS: XeLaTeX routing, live CTeX, and stale Paper path fallback');
+}
+verifyAppDiscovery().catch(error => { console.error(error); process.exitCode = 1; });

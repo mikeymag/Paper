@@ -2,7 +2,7 @@
   "name": "pdf-sync-gesture",
   "displayName": "Paper Realtime TeX",
   "description": "Open the Realtime TeX session in Paper on macOS.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "paper-local",
   "engines": { "vscode": "^1.96.0" },
   "main": "./extension.cjs",
@@ -18,7 +18,7 @@
       "title": "Paper Realtime TeX",
       "properties": {
         "paperRtex.application": { "type": "string", "default": "Paper", "scope": "application",
-          "description": "Paper application name or absolute path to Paper.app." }
+          "description": "Optional app name or absolute path. Paper in Applications is used if an old path is unavailable." }
       }
     }
   }
