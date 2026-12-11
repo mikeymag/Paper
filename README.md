@@ -36,8 +36,6 @@
 
 普通编译预览和实时预览是两套独立流程。XeLaTeX 文档请用编译后的 PDF 预览；该模式没有红色光标或双向跳转。
 
-OCR 和翻译不预置密钥。Paper 只读取当前 macOS 用户自己保存的钥匙串凭据；在同一台 Mac 上重装 App 不会清空钥匙串。
-
 ## English
 
 **Paper is a lightweight PDF reader for macOS.**
@@ -69,8 +67,6 @@ Build your `.tex` file, then run **LaTeX Workshop: View LaTeX PDF file in extern
 3. Open a `.tex` file in a trusted local workspace and run **Paper: Open Realtime TeX Preview**. The **Live TeX** tab in Paper follows LuaLaTeX edits without saving. Moving the source caret moves the blinking red caret in Paper. In reading mode, double-click text in the **Live TeX** tab to jump back to the source.
 
 Live preview is independent of the compiled PDF viewer. XeLaTeX projects use the compiled PDF workflow, without a red caret or two-way navigation.
-
-OCR and translation ship without credentials. Paper reads only credentials saved by the current macOS user; reinstalling the app on the same Mac does not clear that user's Keychain.
 
 ---
 
