@@ -16,6 +16,8 @@
 
 Requires macOS 14 or later on Apple silicon or Intel. See [Releases](../../releases) and the [LaTeX setup guide](Config/VSCodeSync/README.md).
 
+For the two independent VS Code workflows, see [compiled PDF preview](README.md#latex-view-the-compiled-pdf) and [live preview and two-way navigation](README.md#latex-live-preview-and-two-way-navigation).
+
 ---
 
 Thanks to the teams behind PDF Expert, Skim, Notability, KaTeX, and Realtime TeX, and to everyone who uses Paper.

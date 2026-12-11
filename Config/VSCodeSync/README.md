@@ -3,20 +3,22 @@
 ## Compiled PDF
 
 Open the PDF produced by any LaTeX engine. Paper monitors the file and
-refreshes the same tab after a complete write. No editor extension, rtex
-or SyncTeX file is required. Unsaved Paper annotations are not overwritten.
-From VS Code, build with your usual recipe (including XeLaTeX), then run
-**Paper: Open Compiled TeX PDF**. For documents that declare XeLaTeX with
-`% !TEX program = xelatex` or require `xeCJK`, the realtime command also
-opens this compiled PDF instead of starting the LuaLaTeX engine.
-
-Optional LaTeX Workshop viewer configuration:
+refreshes the same tab after a complete write. No Paper VS Code extension,
+rtex, or SyncTeX file is required. Unsaved Paper annotations are not overwritten.
+With LaTeX Workshop, install Paper in Applications and merge these entries into
+**Preferences: Open User Settings (JSON)**:
 
 ```jsonc
 "latex-workshop.view.pdf.viewer": "external",
 "latex-workshop.view.pdf.external.viewer.command": "/usr/bin/open",
-"latex-workshop.view.pdf.external.viewer.args": ["-a", "Paper", "%PDF%"]
+"latex-workshop.view.pdf.external.viewer.args": ["-a", "/Applications/Paper.app", "%PDF%"]
 ```
+
+Build with your usual recipe, then run **LaTeX Workshop: View LaTeX PDF file
+in external viewer**. If Paper is installed elsewhere, use its actual path.
+For documents that declare XeLaTeX with `% !TEX program = xelatex` or require
+`xeCJK`, the Paper realtime command also opens the compiled PDF instead of
+starting the LuaLaTeX engine.
 
 ## Realtime PDF and source navigation
 
@@ -26,7 +28,10 @@ Optional LaTeX Workshop viewer configuration:
    Workshop for your normal build workflow if needed.
 2. In VS Code, choose **Extensions: Install from VSIX...** and select the
    Paper Realtime TeX `.vsix`. No scripts, Node installation, changes to
-   Realtime TeX, or `settings.json` editing are needed for live preview.
+   Realtime TeX, or `settings.json` editing are needed for a fresh install.
+   If upgrading from a development build, remove a stale
+   `paperRtex.application` override or set it to `/Applications/Paper.app`.
+   If the command does not appear, run **Developer: Reload Window**.
 3. Open the source in a trusted, local VS Code window and run
    **Paper: Open Realtime TeX Preview**. It opens Paper without creating
    a VS Code preview panel. LaTeX Workshop's viewer settings above are

@@ -16,6 +16,28 @@
 
 支持 macOS 14 及以上、Apple 芯片与 Intel Mac。见 [Releases](../../releases) 和 [LaTeX 安装说明](Config/VSCodeSync/README.md)。
 
+### LaTeX：预览编译后的 PDF
+
+把 `Paper.app` 拖入「应用程序」。在 VS Code 安装 [LaTeX Workshop](https://marketplace.visualstudio.com/items?itemName=James-Yu.latex-workshop)，按 `⌘⇧P` 运行 **Preferences: Open User Settings (JSON)**，把以下三个设置合并到现有的 `settings.json`：
+
+```jsonc
+"latex-workshop.view.pdf.viewer": "external",
+"latex-workshop.view.pdf.external.viewer.command": "/usr/bin/open",
+"latex-workshop.view.pdf.external.viewer.args": ["-a", "/Applications/Paper.app", "%PDF%"]
+```
+
+编译 `.tex` 后，从命令面板选择 **LaTeX Workshop: View LaTeX PDF file in external viewer**，或点击编辑器里的预览按钮。重新编译后，Paper 会在原标签刷新 PDF；有未保存的批注时会暂缓刷新。这个流程支持 XeLaTeX，**不需要 Paper 插件、rtex 或 SyncTeX**。如果 App 装在别处，请修改上面的路径；已有工作区级设置时，也要检查它是否覆盖了这三项。
+
+### LaTeX：实时预览与双向跳转
+
+1. 安装 [Realtime TeX](https://marketplace.visualstudio.com/items?itemName=henryxiaoyang.realtime-tex)，在 VS Code 用 `⌘⇧P` 运行 **Realtime TeX: Install rtex**（也可使用已在 PATH 上的 rtex）。本机需要 TeX Live 2026 或更新版本。
+2. 从 [Releases](../../releases/latest) 下载 **Paper Realtime TeX** 的 `.vsix`，在命令面板运行 **Extensions: Install from VSIX...**，选择下载的文件。升级后若命令未出现，运行 **Developer: Reload Window**。若旧设置 `paperRtex.application` 仍指向开发目录，删掉该设置，或改为 `/Applications/Paper.app`。
+3. 打开本地、受信任工作区里的 `.tex`，运行 **Paper: Open Realtime TeX Preview**。Paper 会打开一个 **Live TeX** 标签，支持 LuaLaTeX，编辑不必先保存。移动源码光标时，Paper 会显示对应的闪烁红色光标；在 Paper 的普通阅读模式下双击 **Live TeX** 页内文字，就能跳回 VS Code 的对应源码。
+
+普通编译预览和实时预览是两套独立流程。XeLaTeX 文档请用编译后的 PDF 预览；该模式没有红色光标或双向跳转。
+
+OCR 和翻译不预置密钥。Paper 只读取当前 macOS 用户自己保存的钥匙串凭据；在同一台 Mac 上重装 App 不会清空钥匙串。
+
 ## English
 
 **Paper is a lightweight PDF reader for macOS.**
@@ -27,6 +49,28 @@
 - **LaTeX:** refresh compiled PDFs in place, or use the VS Code extension with rtex for live LuaLaTeX previews and two-way source navigation.
 
 Requires macOS 14 or later on Apple silicon or Intel. See [Releases](../../releases) and the [LaTeX setup guide](Config/VSCodeSync/README.md).
+
+### LaTeX: View the compiled PDF
+
+Move `Paper.app` to Applications. Install [LaTeX Workshop](https://marketplace.visualstudio.com/items?itemName=James-Yu.latex-workshop) in VS Code. Press `⌘⇧P`, run **Preferences: Open User Settings (JSON)**, and merge these settings into the existing file:
+
+```jsonc
+"latex-workshop.view.pdf.viewer": "external",
+"latex-workshop.view.pdf.external.viewer.command": "/usr/bin/open",
+"latex-workshop.view.pdf.external.viewer.args": ["-a", "/Applications/Paper.app", "%PDF%"]
+```
+
+Build your `.tex` file, then run **LaTeX Workshop: View LaTeX PDF file in external viewer** or use the editor's preview button. Paper refreshes the same tab after each successful rebuild and waits if the tab has unsaved annotations. This works with XeLaTeX and **does not require the Paper extension, rtex, or SyncTeX**. Change the path if Paper is installed elsewhere, and check that workspace settings do not override the three entries.
+
+### LaTeX: Live preview and two-way navigation
+
+1. Install [Realtime TeX](https://marketplace.visualstudio.com/items?itemName=henryxiaoyang.realtime-tex) and run **Realtime TeX: Install rtex** from `⌘⇧P`, or use rtex on PATH. Install TeX Live 2026 or newer locally.
+2. Download the **Paper Realtime TeX** `.vsix` from [Releases](../../releases/latest) and run **Extensions: Install from VSIX...**. If the command does not appear after upgrading, run **Developer: Reload Window**. Remove any stale `paperRtex.application` setting, or set it to `/Applications/Paper.app`.
+3. Open a `.tex` file in a trusted local workspace and run **Paper: Open Realtime TeX Preview**. The **Live TeX** tab in Paper follows LuaLaTeX edits without saving. Moving the source caret moves the blinking red caret in Paper. In reading mode, double-click text in the **Live TeX** tab to jump back to the source.
+
+Live preview is independent of the compiled PDF viewer. XeLaTeX projects use the compiled PDF workflow, without a red caret or two-way navigation.
+
+OCR and translation ship without credentials. Paper reads only credentials saved by the current macOS user; reinstalling the app on the same Mac does not clear that user's Keychain.
 
 ---
 
